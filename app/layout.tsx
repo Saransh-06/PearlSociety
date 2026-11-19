@@ -5,6 +5,11 @@ export const metadata: Metadata = {
   title: 'Pearl Society — Smart Society. Seamless Payments.',
   description:
     'AI-powered, screenshot-first housing society maintenance payment and automated reconciliation platform.',
+  icons: {
+    icon: '/assets/pearl-society-icon.svg',
+    shortcut: '/assets/pearl-society-icon.svg',
+    apple: '/assets/pearl-society-icon.svg',
+  },
 };
 
 export default function RootLayout({

@@ -281,3 +281,69 @@ BEGIN
     );
 END;
 $$;
+
+
+-- 9. SOCIETY MEMBERS & FLAT MEMBERS (Multi-role & family support)
+CREATE TABLE IF NOT EXISTS society_members (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    society_id UUID NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    role VARCHAR(20) NOT NULL DEFAULT 'resident' CHECK (role IN ('resident', 'admin', 'treasurer')),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT unique_society_member UNIQUE (society_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS flat_members (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    flat_id UUID NOT NULL REFERENCES flats(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT unique_flat_member UNIQUE (flat_id, user_id)
+);
+
+-- Compatibility alias view between maintenance_invoices and invoices
+CREATE OR REPLACE VIEW maintenance_invoices AS SELECT * FROM invoices;
+
+-- 10. SUPABASE STORAGE BUCKET: payment_proofs
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+    'payment_proofs',
+    'payment_proofs',
+    FALSE,
+    5242880, -- 5 MB limit
+    ARRAY['image/png', 'image/jpeg', 'image/jpg', 'image/webp']
+) ON CONFLICT (id) DO UPDATE SET
+    public = FALSE,
+    file_size_limit = 5242880,
+    allowed_mime_types = ARRAY['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+
+-- Storage RLS Policy: Authenticated users can upload their payment proofs
+CREATE POLICY "Residents can upload own payment proofs"
+ON storage.objects FOR INSERT
+TO authenticated
+WITH CHECK (
+    bucket_id = 'payment_proofs' AND
+    auth.uid()::text = (storage.foldername(name))[2]
+);
+
+-- Storage RLS Policy: Residents can read their own proofs
+CREATE POLICY "Residents can read own proofs"
+ON storage.objects FOR SELECT
+TO authenticated
+USING (
+    bucket_id = 'payment_proofs' AND
+    auth.uid()::text = (storage.foldername(name))[2]
+);
+
+-- Storage RLS Policy: Admins/Treasurers can view society proofs
+CREATE POLICY "Admins can view society proofs"
+ON storage.objects FOR SELECT
+TO authenticated
+USING (
+    bucket_id = 'payment_proofs' AND
+    EXISTS (
+        SELECT 1 FROM profiles
+        WHERE profiles.id = auth.uid() AND profiles.role IN ('admin', 'treasurer')
+    )
+);

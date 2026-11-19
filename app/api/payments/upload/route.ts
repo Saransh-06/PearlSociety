@@ -119,18 +119,32 @@ export async function POST(req: NextRequest) {
     let screenshotUrl = `/uploads/${storagePath}`;
 
     if (supabaseAdmin) {
-      const { data: uploadData, error: uploadError } = await supabaseAdmin.storage
-        .from('payment-screenshots')
-        .upload(storagePath, fileBuffer, {
-          contentType: file.type,
-          upsert: false,
-        });
+      // Primary bucket: Member 2's payment_proofs, with payment-screenshots fallback
+      let uploaded = false;
+      for (const bucketName of ['payment_proofs', 'payment-screenshots']) {
+        const { data: uploadData, error: uploadError } = await supabaseAdmin.storage
+          .from(bucketName)
+          .upload(storagePath, fileBuffer, {
+            contentType: file.type,
+            upsert: false,
+          });
 
-      if (!uploadError && uploadData) {
-        const { data: urlData } = supabaseAdmin.storage
-          .from('payment-screenshots')
-          .getPublicUrl(storagePath);
-        screenshotUrl = urlData.publicUrl;
+        if (!uploadError && uploadData) {
+          const { data: urlData } = supabaseAdmin.storage
+            .from(bucketName)
+            .getPublicUrl(storagePath);
+          screenshotUrl = urlData.publicUrl;
+          uploaded = true;
+          break;
+        }
+      }
+
+      if (!uploaded) {
+        // Fallback to local storage if bucket is pending creation
+        const localDir = path.join(process.cwd(), 'public', 'uploads', resident.society_id, resident.id);
+        fs.mkdirSync(localDir, { recursive: true });
+        fs.writeFileSync(path.join(localDir, uniqueFilename), fileBuffer);
+        screenshotUrl = `/uploads/${resident.society_id}/${resident.id}/${uniqueFilename}`;
       }
     } else {
       // Local fallback storage

@@ -15,16 +15,27 @@ import type {
 } from '@/lib/types';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
 const isLiveSupabaseConfigured =
   Boolean(supabaseUrl && supabaseServiceKey) &&
   !supabaseUrl.includes('your-project') &&
-  !supabaseServiceKey.includes('your-supabase');
+  !supabaseServiceKey.includes('your-supabase') &&
+  !supabaseServiceKey.includes('ADD_REAL_SERVICE_ROLE_KEY');
 
+// Privileged Server-Side Client
 export const supabaseAdmin = isLiveSupabaseConfigured
   ? createClient(supabaseUrl, supabaseServiceKey)
   : null;
+
+// Client-Side / Public Anonymous Client
+export const supabaseClient =
+  Boolean(supabaseUrl && supabaseAnonKey) &&
+  !supabaseUrl.includes('your-project') &&
+  !supabaseAnonKey.includes('your-anon')
+    ? createClient(supabaseUrl, supabaseAnonKey)
+    : null;
 
 // IN-MEMORY DATA STORE FOR DEVELOPMENT, DEMOS & UNIT TESTS
 class MockDatabase {

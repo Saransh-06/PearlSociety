@@ -33,13 +33,15 @@ export function Navbar({
       <div className="flex h-16 items-center justify-between px-4 sm:px-6 lg:px-8">
         {/* Brand & Society Tagline */}
         <div className="flex items-center space-x-3.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-sky-600 to-indigo-600 text-white shadow-md shadow-sky-500/20">
-            <Building2 className="h-5 w-5" />
-          </div>
+          <img
+            src="/assets/pearl-society-icon.svg"
+            alt="Pearl Society Logo"
+            className="h-10 w-10 shrink-0 drop-shadow-md"
+          />
           <div>
             <div className="flex items-center space-x-2">
               <span className="text-lg font-extrabold tracking-tight text-slate-900">
-                PEARL SOCIETY
+                PEARL <span className="text-sky-600">SOCIETY</span>
               </span>
               <span className="hidden sm:inline-flex rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-800">
                 REWIRED Hackathon

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="pearlGradIcon" x1="10" y1="10" x2="90" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="innerGlowIcon" x1="35" y1="35" x2="70" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="70%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#bae6fd"/>
+    </linearGradient>
+    <filter id="shadowIcon" x="0" y="0" width="100" height="100" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0284c7" flood-opacity="0.25"/>
+    </filter>
+  </defs>
+
+  <rect x="10" y="10" width="80" height="80" rx="24" fill="url(#pearlGradIcon)" filter="url(#shadowIcon)"/>
+  
+  <!-- Architectural Society Lines -->
+  <path d="M28 66V44L40 34L52 44V66" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.6"/>
+  <path d="M52 66V38L64 28L76 38V66" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"/>
+  
+  <!-- Glowing Pearl in Center -->
+  <circle cx="50" cy="58" r="16" fill="url(#innerGlowIcon)"/>
+  <circle cx="45" cy="53" r="4.5" fill="#ffffff" opacity="0.9"/>
+  
+  <!-- Reconciled Checkmark -->
+  <path d="M42 58L47 63L58 52" stroke="#0284c7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
