@@ -1,0 +1,53 @@
+# ============================================================
+# Pearl Society — Local Development Docker Compose
+# ============================================================
+# Usage:
+#   cd backend
+#   docker compose up -d mysql
+#   ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+#
+# Or run everything in containers:
+#   docker compose up --build
+# ============================================================
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: pearl-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root_password_local_only
+      MYSQL_DATABASE: pearl_society
+      MYSQL_USER: pearl_dev
+      MYSQL_PASSWORD: pearl_dev_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - pearl_mysql_data:/var/lib/mysql
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --default-time-zone=+00:00
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "pearl_dev", "-ppearl_dev_password"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    container_name: pearl-api
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: pearl_society
+      DB_USER: pearl_dev
+      DB_PASSWORD: pearl_dev_password
+    ports:
+      - "8080:8080"
+
+volumes:
+  pearl_mysql_data:

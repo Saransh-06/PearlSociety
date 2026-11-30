@@ -1,20 +1,32 @@
 # Dependencies
 node_modules/
 
-# Next.js build output
+# Next.js / TypeScript build output
 .next/
 dist/
+out/
+coverage/
+*.tsbuildinfo
+
+# Backend build output
+backend/target/
 
 # Environment variables & secrets
 .env
 .env.local
 .env*.local
+*.env
+*.pem
+*.key
 
 # IDE & OS files
 .DS_Store
 .vscode/
+.idea/
+*.iml
 
 # Logs & temporary uploads
 *.log
 __pycache__/
 public/uploads/
+tmp/
