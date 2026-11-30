@@ -3,159 +3,191 @@
 import React, { useState, useRef } from 'react';
 import {
   UploadCloud,
-  FileImage,
   Sparkles,
   RefreshCw,
   AlertTriangle,
-  CheckCircle2,
-  Clock,
   X,
-  Layers,
+  FileText,
+  ShieldAlert,
 } from 'lucide-react';
-import { uploadScreenshot } from '@/lib/api-client';
+import {
+  ApiError,
+  ResidentFlatSummary,
+  UploadSubmissionResponse,
+  uploadPaymentProof,
+} from '@/lib/api-client';
 
 interface ScreenshotUploaderProps {
-  onUploadComplete: (result: any) => void;
+  societyId: number;
+  flats: ResidentFlatSummary[];
+  onUploadComplete: (result: UploadSubmissionResponse) => void;
   societyUpi?: string;
 }
 
+const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+const MAX_SIZE_BYTES = 5 * 1024 * 1024;
+
 export function ScreenshotUploader({
+  societyId,
+  flats,
   onUploadComplete,
-  societyUpi = 'pearlsociety@hdfcbank',
+  societyUpi,
 }: ScreenshotUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [selectedFlatId, setSelectedFlatId] = useState<number | undefined>(
+    flats.find((f) => f.is_primary)?.flat_id ?? flats[0]?.flat_id
+  );
+  const [hintText, setHintText] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const validateAndSelectFile = (file: File) => {
+  const validateAndSelectFile = (file: File): string | null => {
     setErrorMessage(null);
-
-    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      setErrorMessage(`Unsupported format: ${file.type}. Please upload PNG, JPG, or WEBP.`);
-      return false;
+    if (!ALLOWED_TYPES.includes(file.type)) {
+      setErrorMessage(`Unsupported format (${file.type || 'unknown'}). Allowed: PNG, JPEG, WEBP, PDF.`);
+      return null;
     }
-
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMessage(`File is ${(file.size / 1024 / 1024).toFixed(1)}MB. Max allowed size is 5MB.`);
-      return false;
+    if (file.size === 0) {
+      setErrorMessage('Selected file is empty.');
+      return null;
     }
-
+    if (file.size > MAX_SIZE_BYTES) {
+      setErrorMessage(`File size ${(file.size / 1024 / 1024).toFixed(2)} MB exceeds the 5 MB limit.`);
+      return null;
+    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(file);
-    const objectUrl = URL.createObjectURL(file);
-    setPreviewUrl(objectUrl);
-    return true;
+    setPreviewUrl(file.type.startsWith('image/') ? URL.createObjectURL(file) : null);
+    const key = typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setIdempotencyKey(key);
+    return key;
+  };
+
+  const processUpload = async (file: File, idemKey: string) => {
+    setIsProcessing(true);
+    setErrorMessage(null);
+    try {
+      const result = await uploadPaymentProof(societyId, file, {
+        flatId: selectedFlatId,
+        hintText: hintText.trim() || undefined,
+        idempotencyKey: idemKey,
+      });
+      onUploadComplete(result);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorMessage(err.message);
+      } else {
+        setErrorMessage('Network error while uploading payment proof. You can safely retry.');
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleFileChosen = (file: File) => {
+    const key = validateAndSelectFile(file);
+    if (key) {
+      processUpload(file, key);
+    }
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      if (validateAndSelectFile(file)) {
-        processUpload(file);
-      }
+    if (e.dataTransfer.files?.[0]) {
+      handleFileChosen(e.dataTransfer.files[0]);
     }
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragActive(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragActive(false);
-  };
-
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      if (validateAndSelectFile(file)) {
-        processUpload(file);
-      }
-    }
-  };
-
-  const processUpload = async (file: File, hintText?: string) => {
-    setIsProcessing(true);
-    setErrorMessage(null);
-
-    try {
-      const result = await uploadScreenshot(file, hintText);
-      onUploadComplete(result);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to process screenshot');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
-  // 1-Click Evaluation Scenarios for Hackathon Presentation
-  const triggerSimulation = (scenario: 'valid_full' | 'valid_partial' | 'duplicate' | 'unmatched') => {
-    let text = '';
-    let filename = 'screenshot.png';
-
-    if (scenario === 'valid_full') {
-      text = `Google Pay\nPaid to Pearl Society\n${societyUpi}\n₹3,000.00\nCompleted\nNov 18, 2026 2:30 PM\nUPI transaction ID: TXN12345678\nFrom: Rahul Sharma`;
-      filename = 'gpay_verified_3000.png';
-    } else if (scenario === 'valid_partial') {
-      text = `PhonePe\nPaid to Pearl Society\n₹2,000.00\nPayment Successful\nNov 18, 2026\nTransaction ID: TXN87654321`;
-      filename = 'phonepe_partial_2000.png';
-    } else if (scenario === 'duplicate') {
-      text = `Google Pay\nPaid to Pearl Society\n₹3,000.00\nCompleted\nNov 15, 2026\nUPI Ref: TXN55554444`;
-      filename = 'duplicate_screenshot.png';
-    } else if (scenario === 'unmatched') {
-      text = `Paytm\nPaid to Pearl Society\n₹3,000.00\nSuccessful\nNov 18, 2026\nUPI Ref No: TXN00009999`;
-      filename = 'unmatched_bank.png';
-    }
-
-    const blob = new Blob([text], { type: 'image/png' });
-    const file = new File([blob], filename, { type: 'image/png' });
-
-    setSelectedFile(file);
-    setPreviewUrl(null);
-    processUpload(file, text);
   };
 
   const clearSelection = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(null);
     setPreviewUrl(null);
+    setIdempotencyKey(null);
     setErrorMessage(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   return (
-    <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm">
-      {/* Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+    <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm space-y-4">
+      <div className="flex items-center justify-between pb-3 border-b border-slate-100">
         <div>
           <h2 className="text-base font-bold text-slate-900">
-            Upload Maintenance Payment Screenshot
+            Upload Payment Proof
           </h2>
           <p className="text-xs text-slate-500">
-            Google Pay, PhonePe, Paytm, BHIM, or Mobile Banking UPI screenshots.
+            PNG, JPEG, WEBP, or PDF receipt (max 5 MB){societyUpi ? ` • Pay to ${societyUpi}` : ''}
           </p>
         </div>
-        <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-          <Sparkles className="mr-1.5 h-3.5 w-3.5" /> AI Auto-Reconciliation
+        <span className="inline-flex items-center rounded-full bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700">
+          <Sparkles className="mr-1.5 h-3.5 w-3.5" /> AI Extraction
         </span>
       </div>
 
-      {/* Drop Zone */}
+      <div className="flex items-start space-x-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
+        <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+        <span>
+          A screenshot or PDF is a <strong>payment claim</strong> only. A UTR match queues your submission for review—only an admin or treasurer approval backed by a matching bank statement record credits your ledger.
+        </span>
+      </div>
+
+      {flats.length > 1 && (
+        <div>
+          <label htmlFor="upload-flat" className="block text-xs font-semibold text-slate-700 mb-1">
+            Flat / Unit
+          </label>
+          <select
+            id="upload-flat"
+            value={selectedFlatId ?? ''}
+            onChange={(e) => setSelectedFlatId(Number(e.target.value))}
+            disabled={isProcessing}
+            className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold focus:border-sky-500 focus:outline-none"
+          >
+            {flats.map((f) => (
+              <option key={f.flat_id} value={f.flat_id}>
+                {f.unit_number} (Due: ₹{Number(f.outstanding_balance || 0).toLocaleString('en-IN')})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div>
+        <label htmlFor="upload-hint" className="block text-xs font-semibold text-slate-700 mb-1">
+          Optional Note / Reference Hint
+        </label>
+        <input
+          id="upload-hint"
+          type="text"
+          value={hintText}
+          onChange={(e) => setHintText(e.target.value)}
+          disabled={isProcessing}
+          placeholder="Optional note for reviewer (e.g., paid for Nov maintenance)"
+          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+        />
+      </div>
+
       <div
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
+        role="button"
+        tabIndex={0}
+        aria-label="Upload payment proof file"
+        onKeyDown={(e) => {
+          if ((e.key === 'Enter' || e.key === ' ') && !isProcessing) {
+            fileInputRef.current?.click();
+          }
+        }}
+        onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
+        onDragLeave={(e) => { e.preventDefault(); setDragActive(false); }}
         onDrop={handleDrop}
         onClick={() => !isProcessing && fileInputRef.current?.click()}
-        className={`relative mt-6 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition cursor-pointer ${
+        className={`relative flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-7 text-center transition cursor-pointer ${
           dragActive
             ? 'border-sky-500 bg-sky-50/70'
             : isProcessing
@@ -166,155 +198,68 @@ export function ScreenshotUploader({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp"
+          accept="image/png,image/jpeg,image/webp,application/pdf"
           className="hidden"
-          onChange={handleFileInputChange}
+          onChange={(e) => e.target.files?.[0] && handleFileChosen(e.target.files[0])}
           disabled={isProcessing}
         />
 
         {isProcessing ? (
-          <div className="flex flex-col items-center space-y-3 py-4">
-            <div className="relative">
-              <RefreshCw className="h-10 w-10 animate-spin text-sky-600" />
-              <Sparkles className="absolute -top-1 -right-1 h-4 w-4 text-amber-500 animate-pulse" />
-            </div>
-            <div>
-              <p className="font-bold text-slate-900 text-sm">
-                Gemini Vision AI Extracting Transaction...
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Reading UTR, verifying amount & matching against society bank feed
-              </p>
-            </div>
-            {/* Progress Bar Animation */}
-            <div className="w-56 h-1.5 bg-slate-200 rounded-full overflow-hidden mt-2">
-              <div className="h-full bg-gradient-to-r from-sky-500 to-indigo-600 animate-[pulse_1s_infinite] w-3/4" />
-            </div>
+          <div className="flex flex-col items-center space-y-2 py-3">
+            <RefreshCw className="h-9 w-9 animate-spin text-sky-600" />
+            <p className="font-bold text-slate-900 text-sm">Uploading & Extracting Payment Details...</p>
+            <p className="text-xs text-slate-500">Checking file integrity, extracting UTR & matching against bank feed</p>
           </div>
-        ) : previewUrl ? (
-          <div className="flex flex-col items-center space-y-3">
-            <div className="relative h-28 w-28 overflow-hidden rounded-xl border border-slate-200 shadow-sm">
-              <img
-                src={previewUrl}
-                alt="Payment Screenshot Preview"
-                className="h-full w-full object-cover"
-              />
+        ) : selectedFile ? (
+          <div className="flex flex-col items-center space-y-2">
+            {previewUrl ? (
+              <div className="relative h-24 w-24 overflow-hidden rounded-xl border border-slate-200">
+                <img src={previewUrl} alt="Proof preview" className="h-full w-full object-cover" />
+              </div>
+            ) : (
+              <FileText className="h-10 w-10 text-sky-600" />
+            )}
+            <div className="flex items-center space-x-2 text-xs">
+              <span className="font-semibold text-slate-800">{selectedFile.name}</span>
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  clearSelection();
-                }}
-                className="absolute top-1 right-1 rounded-full bg-slate-900/70 p-1 text-white hover:bg-slate-900"
+                aria-label="Clear selected file"
+                onClick={(e) => { e.stopPropagation(); clearSelection(); }}
+                className="rounded-full bg-slate-200 p-1 text-slate-700 hover:bg-slate-300"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3 w-3" />
               </button>
             </div>
-            <div className="text-xs">
-              <span className="font-medium text-slate-700">{selectedFile?.name}</span>
-              <p className="text-slate-400">Click or drag another image to replace</p>
-            </div>
+            <p className="text-[11px] text-slate-400">Click or drop another file to upload</p>
           </div>
         ) : (
-          <div className="flex flex-col items-center space-y-3">
-            <div className="rounded-2xl bg-sky-50 p-3.5 text-sky-600 shadow-sm">
-              <UploadCloud className="h-8 w-8" />
+          <div className="flex flex-col items-center space-y-2">
+            <div className="rounded-2xl bg-sky-50 p-3 text-sky-600">
+              <UploadCloud className="h-7 w-7" />
             </div>
-            <div>
-              <p className="text-sm font-bold text-slate-800">
-                Click to browse or drop payment screenshot here
-              </p>
-              <p className="text-xs text-slate-500 mt-0.5">
-                PNG, JPG, or WEBP (Max 5MB)
-              </p>
-            </div>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-medium text-slate-600">
-              No manual typing of UTR or amount required
-            </span>
+            <p className="text-sm font-bold text-slate-800">Click to browse or drop payment proof</p>
+            <p className="text-xs text-slate-500">PNG, JPEG, WEBP, or PDF up to 5 MB</p>
           </div>
         )}
       </div>
 
-      {/* Error alert */}
       {errorMessage && (
-        <div className="mt-4 flex items-center space-x-2 rounded-xl bg-rose-50 p-3 text-xs text-rose-700 border border-rose-200">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{errorMessage}</span>
+        <div role="alert" className="flex items-center justify-between rounded-xl bg-rose-50 p-3 text-xs text-rose-700 border border-rose-200">
+          <div className="flex items-center space-x-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          {selectedFile && idempotencyKey && !isProcessing && (
+            <button
+              type="button"
+              onClick={() => processUpload(selectedFile, idempotencyKey)}
+              className="ml-3 shrink-0 rounded-lg bg-rose-600 px-2.5 py-1 font-bold text-white hover:bg-rose-700"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
-
-      {/* 1-Click Evaluation Scenarios */}
-      <div className="mt-6 pt-5 border-t border-slate-100">
-        <div className="flex items-center justify-between mb-3">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center space-x-1.5">
-            <Layers className="h-3.5 w-3.5" />
-            <span>Hackathon Reviewer Quick-Test Scenarios</span>
-          </span>
-          <span className="text-[11px] text-slate-400">1-Click Live Test</span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <button
-            type="button"
-            onClick={() => triggerSimulation('valid_full')}
-            disabled={isProcessing}
-            className="flex flex-col rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-left transition hover:bg-emerald-100/80 active:scale-95 disabled:opacity-50"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-emerald-900">Full ₹3,000</span>
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-            </div>
-            <span className="text-[10px] text-emerald-700 mt-0.5">
-              Exact Bank Match & Clear
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => triggerSimulation('valid_partial')}
-            disabled={isProcessing}
-            className="flex flex-col rounded-xl border border-sky-200 bg-sky-50/70 p-2.5 text-left transition hover:bg-sky-100/80 active:scale-95 disabled:opacity-50"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-sky-900">Partial ₹2,000</span>
-              <Clock className="h-3.5 w-3.5 text-sky-600" />
-            </div>
-            <span className="text-[10px] text-sky-700 mt-0.5">
-              Updates Remaining ₹1,000
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => triggerSimulation('duplicate')}
-            disabled={isProcessing}
-            className="flex flex-col rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-left transition hover:bg-amber-100/80 active:scale-95 disabled:opacity-50"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-900">Duplicate UTR</span>
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-            </div>
-            <span className="text-[10px] text-amber-700 mt-0.5">
-              Blocks Double Credit
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => triggerSimulation('unmatched')}
-            disabled={isProcessing}
-            className="flex flex-col rounded-xl border border-slate-200 bg-slate-100/80 p-2.5 text-left transition hover:bg-slate-200 active:scale-95 disabled:opacity-50"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800">Unmatched UTR</span>
-              <Clock className="h-3.5 w-3.5 text-slate-500" />
-            </div>
-            <span className="text-[10px] text-slate-600 mt-0.5">
-              Routes to Admin Review
-            </span>
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

@@ -89,7 +89,7 @@ export interface AIExtractionResult {
   amount: number | null;
   utr: string | null;
   transaction_date: string | null;
-  transaction_time: string | null;
+  transaction_time?: string | null;
   recipient: string | null;
   payer_name: string | null;
   displayed_status: string | null;

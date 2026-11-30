@@ -2,9 +2,9 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Pearl Society — Smart Society. Seamless Payments.',
+  title: 'Pearl Society',
   description:
-    'AI-powered, screenshot-first housing society maintenance payment and automated reconciliation platform.',
+    'Society maintenance payments, statement matching, approvals, and resident ledgers.',
   icons: {
     icon: '/assets/pearl-society-icon.svg',
     shortcut: '/assets/pearl-society-icon.svg',
