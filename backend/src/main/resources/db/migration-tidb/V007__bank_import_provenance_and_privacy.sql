@@ -20,5 +20,5 @@ ALTER TABLE bank_transactions
 ALTER TABLE bank_transactions
     ADD COLUMN IF NOT EXISTS raw_row_text VARCHAR(500) NULL AFTER raw_narration;
 
-ALTER TABLE bank_transactions   
+ALTER TABLE bank_transactions
     ADD COLUMN IF NOT EXISTS gemini_model VARCHAR(100) NULL AFTER parse_source;
