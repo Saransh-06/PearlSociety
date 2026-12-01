@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
@@ -11,11 +12,12 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Component;
 
 /**
- * Google SMTP transport for OTP emails.
+ * Google SMTP transport for OTP emails (local / SMTP fallback).
  * Never logs recipient addresses, OTP codes, passwords, or raw mail exception bodies.
  */
 @Component
-public class OtpMailer {
+@ConditionalOnProperty(name = "pearl.mail.provider", havingValue = "smtp", matchIfMissing = true)
+public class OtpMailer implements EmailSender {
     private static final Logger log = LoggerFactory.getLogger(OtpMailer.class);
     private static final int MAX_TRANSIENT_RETRIES = 1;
 

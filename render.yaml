@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: pearl-society-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/v1/health/ready
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: cloud
+      - key: MAIL_PROVIDER
+        value: brevo
+      - key: PROOF_STORAGE_PROVIDER
+        value: r2
+      - key: DB_PORT
+        value: "4000"
+      - key: DB_NAME
+        value: pearl_society
+      - key: REFRESH_COOKIE_SECURE
+        value: "true"
+      - key: REFRESH_COOKIE_SAME_SITE
+        value: None

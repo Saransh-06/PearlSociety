@@ -229,7 +229,8 @@ public class ReconciliationService {
                         (String) s.get("extracted_normalized_utr"),
                         (BigDecimal) s.get("extracted_amount"),
                         toLocalDate(s.get("extracted_date")),
-                        (String) s.get("extracted_payer")));
+                        // Omit payer name from outbound Gemini payload to minimize PII exposure
+                        null));
             }
             List<CandidateBankTx> aiBanks = new ArrayList<>(snapshotBank.size());
             for (Map<String, Object> b : snapshotBank) {
@@ -238,7 +239,8 @@ public class ReconciliationService {
                         (String) b.get("normalized_utr"),
                         (BigDecimal) b.get("amount"),
                         toLocalDate(b.get("transaction_date")),
-                        (String) b.get("payer_name")));
+                        // Omit payer name from outbound Gemini payload to minimize PII exposure
+                        null));
             }
 
             aiOutcome = matchProposer.proposeMatches(aiSubs, aiBanks);

@@ -59,11 +59,20 @@ public class ProductionConfigValidator implements ApplicationRunner {
         requireNonBlank("DB_USER", env.getProperty("spring.datasource.username", ""), errors);
         requireNonBlank("DB_PASSWORD", env.getProperty("spring.datasource.password", ""), errors);
 
-        String storageProvider = env.getProperty("pearl.storage.provider", "gcs");
-        if ("gcs".equalsIgnoreCase(storageProvider)) {
+        String storageProvider = env.getProperty("pearl.storage.provider", "r2");
+        if ("r2".equalsIgnoreCase(storageProvider)) {
+            requireNonBlank("R2_BUCKET", env.getProperty("pearl.storage.r2.bucket", ""), errors);
+            requireNonBlank("R2_ACCESS_KEY_ID", env.getProperty("pearl.storage.r2.access-key-id", ""), errors);
+            requireNonBlank("R2_SECRET_ACCESS_KEY", env.getProperty("pearl.storage.r2.secret-access-key", ""), errors);
+            String r2Endpoint = env.getProperty("pearl.storage.r2.endpoint", "");
+            String r2AccountId = env.getProperty("pearl.storage.r2.account-id", "");
+            if (r2Endpoint.isBlank() && r2AccountId.isBlank()) {
+                errors.add("R2_ENDPOINT or R2_ACCOUNT_ID (missing)");
+            }
+        } else if ("gcs".equalsIgnoreCase(storageProvider)) {
             requireNonBlank("GCS_BUCKET", env.getProperty("pearl.storage.bucket", ""), errors);
         } else {
-            log.warn("Cloud profile running with non-GCS proof storage provider={}", storageProvider);
+            log.warn("Cloud profile running with non-cloud proof storage provider={}", storageProvider);
         }
 
         boolean secureCookie = Boolean.parseBoolean(env.getProperty("pearl.auth.refresh-cookie-secure", "false"));
@@ -77,7 +86,13 @@ public class ProductionConfigValidator implements ApplicationRunner {
         }
 
         // Optional integrations: warn clearly without blocking DB/Flyway startup
-        if (env.getProperty("spring.mail.username", "").isBlank()
+        String mailProvider = env.getProperty("pearl.mail.provider", "brevo");
+        if ("brevo".equalsIgnoreCase(mailProvider)) {
+            if (env.getProperty("pearl.mail.brevo.api-key", "").isBlank()
+                    || env.getProperty("pearl.mail.brevo.sender-email", "").isBlank()) {
+                log.warn("Optional integration Brevo (BREVO_API_KEY/BREVO_SENDER_EMAIL) is not configured; OTP email delivery will fail with 503 until set.");
+            }
+        } else if (env.getProperty("spring.mail.username", "").isBlank()
                 || env.getProperty("spring.mail.password", "").isBlank()
                 || env.getProperty("pearl.auth.email-from", "").isBlank()) {
             log.warn("Optional integration SMTP (SMTP_USERNAME/SMTP_PASSWORD/SMTP_FROM) is not configured; OTP email delivery will fail with 503 until set.");

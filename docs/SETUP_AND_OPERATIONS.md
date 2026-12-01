@@ -287,3 +287,70 @@ To bootstrap the initial `admin` for a newly created society:
   - `503 EMAIL_DELIVERY_FAILED` on OTP request: Check `SMTP_USERNAME`, `SMTP_PASSWORD` (App Password), `SMTP_FROM`, and Google SMTP 2FA/relay status; OTP rows are rolled back automatically.
   - Startup `IllegalStateException: Invalid cloud configuration`: Verify all missing variable names listed in the startup error are mounted from Secret Manager.
   - `500 STORAGE_ERROR` on proof upload/view: Verify `GCS_BUCKET` and `roles/storage.objectUser` on the Cloud Run service account.
+
+---
+
+## 7. Production Deployment Runbook (Cloudflare Pages + Render + TiDB + Brevo + R2)
+
+### 7.1 Target Stack & Architecture
+- **Frontend**: Next.js static export (`output: 'export'`, built to `out/`) hosted on **Cloudflare Pages**.
+- **Backend**: Java 21 Spring Boot (`backend/Dockerfile`) hosted on **Render** as a Docker Web Service (`render.yaml`), binding `0.0.0.0:${PORT}` with readiness health check at `/api/v1/health/ready`.
+- **Database**: Existing **TiDB Cloud Starter** MySQL-compatible cluster (`DB_PORT=4000`, `sslMode=VERIFY_IDENTITY`, Flyway locations `classpath:db/migration,classpath:db/migration-tidb`).
+- **OTP Email**: **Brevo Transactional Email API** over HTTPS (`MAIL_PROVIDER=brevo`), avoiding SMTP port blocks on PaaS hosts while retaining `smtp` for local dev.
+- **Proof & Statement Storage**: Private **Cloudflare R2** bucket via S3-compatible API (`PROOF_STORAGE_PROVIDER=r2`), served only through authenticated backend endpoints.
+- **AI**: **Google Gemini API** called strictly from the backend (`GEMINI_API_KEY`).
+
+### 7.2 Render Backend Environment Variables & Secrets
+Configure these environment variables in the Render service dashboard (never commit values):
+- **Core & Auth**: `SPRING_PROFILES_ACTIVE=cloud`, `PORT` (injected by Render), `JWT_SECRET` (Base64 >= 32 bytes), `OTP_PEPPER` (>= 32 chars), `ACCESS_TOKEN_MINUTES=15`, `REFRESH_TOKEN_DAYS=7`, `REFRESH_COOKIE_SECURE=true`, `REFRESH_COOKIE_SAME_SITE=None`
+- **CORS**: `CORS_ALLOWED_ORIGINS=https://<your-pages-project>.pages.dev` (plus your custom domain if configured; comma-separated, never `*`)
+- **TiDB Cloud**: `DB_HOST`, `DB_PORT=4000`, `DB_NAME=pearl_society`, `DB_USER`, `DB_PASSWORD`
+- **Brevo**: `MAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (verified in Brevo), `BREVO_SENDER_NAME=Pearl Society`
+- **Cloudflare R2**: `PROOF_STORAGE_PROVIDER=r2`, `R2_ENDPOINT` (or `R2_ACCOUNT_ID`), `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_REGION=auto`
+- **Gemini AI**: `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-1.5-flash`, `GEMINI_TIMEOUT_SECONDS=25`, `GEMINI_MAX_RETRIES=2`, `GEMINI_RATE_LIMIT_PER_MINUTE=30`
+
+### 7.3 TiDB Cloud Networking
+- In TiDB Cloud Console -> Cluster -> **Networking / IP Access List**, add Render's outbound IP addresses (available in the Render service's **Outbound IPs** panel) or temporary CIDR during setup, and enforce TLS (`sslMode=VERIFY_IDENTITY`).
+- Do **not** drop, reset, or modify applied Flyway migrations (`V000`–`V009`).
+
+### 7.4 Brevo Transactional Email Setup
+- Verify your sender email/domain in Brevo (**Senders, Domains & Dedicated IPs**) and create a v3 API key (`BREVO_API_KEY`).
+- Set `MAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and `BREVO_SENDER_NAME`.
+- If Brevo fails (e.g. 401/429/5xx), `BrevoEmailSender` logs only the HTTP status and rolls back the pending OTP row so users are not locked out.
+
+### 7.5 Private Cloudflare R2 Bucket Setup
+- Create a **private** R2 bucket (`pearl-society-proofs` or similar); do **not** enable `r2.dev` public URLs or custom public domains.
+- Create an **R2 API Token** with **Object Read & Write** scoped strictly to that single bucket.
+- Copy the S3 endpoint (`https://<ACCOUNT_ID>.r2.cloudflarestorage.com`), Access Key ID, and Secret Access Key into Render secrets (`R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_REGION=auto`).
+
+### 7.6 Gemini API Privacy & Cost Controls
+- `GEMINI_API_KEY` stays strictly on the Render backend; the frontend never calls Gemini directly.
+- `ReconciliationService` omits resident/payer names (`payerName=null`) from candidate match payloads sent to `GeminiMatchProposer`.
+- All AI outputs remain **advisory**: deterministic backend rules verify UTR equality, amount, date tolerance, society scope, and duplicate prevention before creating `admin_approval_requests`, and all failures safely fall back to manual review.
+
+### 7.7 Cloudflare Pages Frontend Setup
+- Connect the repository in **Cloudflare Pages**:
+  - **Build command**: `npm run build`
+  - **Build output directory**: `out`
+  - **Environment variable (Production & Preview)**: `NEXT_PUBLIC_API_URL=https://<your-render-service>.onrender.com/api/v1`
+- Note: `NEXT_PUBLIC_API_URL` is baked into the static export at build time; re-trigger a Cloudflare Pages deployment if the backend URL changes.
+
+### 7.8 Cross-Origin Auth & Cookies (`CORS_ALLOWED_ORIGINS`)
+- Because Cloudflare Pages (`*.pages.dev`) and Render (`*.onrender.com`) are different sites, refresh-token cookies require `REFRESH_COOKIE_SECURE=true` and `REFRESH_COOKIE_SAME_SITE=None`, and `CORS_ALLOWED_ORIGINS` must list the exact `https://` frontend origin(s) with credentials enabled.
+- Prefer attaching a custom domain (e.g., `app.pearlsociety.in` and `api.pearlsociety.in`) in production so cookies are same-site (`Lax` becomes viable).
+
+### 7.9 Post-Deploy Smoke Test Checklist
+1. `curl -i https://<render-url>/api/v1/health/ready` -> `200 OK` with `"status":"UP","database":"UP"`.
+2. Open the Cloudflare Pages URL and confirm `/login` loads without console CORS errors.
+3. Request an OTP for a test account -> verify Brevo delivery succeeds and `POST /api/v1/auth/verify-otp` sets the `HttpOnly` refresh cookie.
+4. Submit a test payment proof -> verify it stores privately in R2 and downloads only when authenticated via `/api/v1/.../proof`.
+5. Upload a sample bank CSV -> verify reconciliation runs and creates `admin_approval_requests` without auto-posting to `ledger_entries`.
+
+### 7.10 Free-Tier Quotas & Cost Caveats
+Free tiers are **not guaranteed zero-cost** and carry operational limits that can trigger overage charges or service pauses if exceeded:
+- **Render Free Web Service**: Spins down after 15 minutes of inactivity (causing 30–60s cold starts on first request) and has monthly compute/bandwidth caps.
+- **TiDB Cloud Starter**: Subject to RU (Request Unit) and storage quotas; exceeding free quotas requires upgrading or pauses/throttles traffic.
+- **Brevo Free Plan**: Daily email sending cap (typically 300 emails/day); OTP bursts beyond the daily cap will fail with `429`/`503`.
+- **Cloudflare R2 Free Tier**: Includes monthly storage and Class A/B operation allowances; usage beyond the included tier is billed per GB/operation.
+- **Gemini API Free Tier**: Subject to strict RPM/RPD rate limits and data-use terms (for production privacy commitments, use a paid billing-enabled tier).
+- **Cloudflare Pages**: Subject to monthly build limits and bandwidth/request terms.

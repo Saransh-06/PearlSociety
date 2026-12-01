@@ -42,13 +42,13 @@ public class AuthService {
     private static final int ADMIN_LOCKOUT_MINUTES = 15;
 
     private final JdbcTemplate jdbc;
-    private final OtpMailer mailer;
+    private final EmailSender mailer;
     private final JwtService jwtService;
     private final Argon2PasswordEncoder passwordEncoder;
     private final String otpPepper;
     private final long refreshDays;
 
-    public AuthService(JdbcTemplate jdbc, OtpMailer mailer, JwtService jwtService,
+    public AuthService(JdbcTemplate jdbc, EmailSender mailer, JwtService jwtService,
                        @Value("${pearl.auth.otp-pepper:}") String otpPepper,
                        @Value("${pearl.auth.refresh-token-days:7}") long refreshDays) {
         this.jdbc = jdbc;
