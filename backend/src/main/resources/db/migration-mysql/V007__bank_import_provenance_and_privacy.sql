@@ -1,5 +1,5 @@
 -- Pearl Society: month-end bank PDF provenance and resident society-wide ledger privacy toggle.
--- Forward-only migration for MySQL 8.0.16+.
+-- MySQL 8.0+ variant (local development & MySQL 8.0 test environments).
 
 ALTER TABLE societies
     ADD COLUMN resident_society_ledger_enabled BOOLEAN NOT NULL DEFAULT FALSE AFTER active;
