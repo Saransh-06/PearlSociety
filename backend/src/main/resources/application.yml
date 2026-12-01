@@ -59,7 +59,8 @@ spring:
 
 # Server
 server:
-  port: 8080
+  address: 0.0.0.0
+  port: ${PORT:8080}
   shutdown: graceful
 
 # Actuator — expose health only, no sensitive info
@@ -92,10 +93,24 @@ pearl:
     refresh-cookie-secure: ${REFRESH_COOKIE_SECURE:false}
     refresh-cookie-same-site: ${REFRESH_COOKIE_SAME_SITE:Lax}
     email-from: ${SMTP_FROM:${SMTP_USERNAME:}}
+  mail:
+    provider: ${MAIL_PROVIDER:smtp}
+    brevo:
+      api-key: ${BREVO_API_KEY:}
+      sender-email: ${BREVO_SENDER_EMAIL:}
+      sender-name: ${BREVO_SENDER_NAME:Pearl Society}
+      endpoint: ${BREVO_API_URL:https://api.brevo.com/v3/smtp/email}
   storage:
     provider: ${PROOF_STORAGE_PROVIDER:local}
     local-root: ${LOCAL_PROOF_STORAGE_ROOT:${java.io.tmpdir}/pearl-society-proofs}
     bucket: ${GCS_BUCKET:}
+    r2:
+      endpoint: ${R2_ENDPOINT:}
+      account-id: ${R2_ACCOUNT_ID:}
+      bucket: ${R2_BUCKET:}
+      access-key-id: ${R2_ACCESS_KEY_ID:}
+      secret-access-key: ${R2_SECRET_ACCESS_KEY:}
+      region: ${R2_REGION:auto}
   ai:
     gemini-api-key: ${GEMINI_API_KEY:}
     gemini-model: ${GEMINI_MODEL:gemini-1.5-flash}

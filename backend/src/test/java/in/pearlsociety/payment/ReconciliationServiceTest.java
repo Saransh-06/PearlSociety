@@ -1,6 +1,8 @@
 package in.pearlsociety.payment;
 
 import in.pearlsociety.ai.GeminiMatchProposer;
+import in.pearlsociety.ai.GeminiMatchProposer.CandidateBankTx;
+import in.pearlsociety.ai.GeminiMatchProposer.CandidateSubmission;
 import in.pearlsociety.ai.GeminiMatchProposer.ProposalOutcome;
 import in.pearlsociety.ai.GeminiMatchProposer.ProposedPair;
 import in.pearlsociety.ai.PaymentExtractor.ExtractionOutcome;
@@ -177,6 +179,15 @@ class ReconciliationServiceTest {
         assertEquals(1, result.matchedCount());
         assertEquals(2, result.aiProposalsCount());
         assertEquals(1, result.aiProposalsRejectedCount());
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<List<CandidateSubmission>> subCaptor = org.mockito.ArgumentCaptor.forClass(List.class);
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<List<CandidateBankTx>> bankCaptor = org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(proposer).proposeMatches(subCaptor.capture(), bankCaptor.capture());
+        assertTrue(subCaptor.getValue().stream().allMatch(s -> s.payerName() == null));
+        assertTrue(bankCaptor.getValue().stream().allMatch(b -> b.payerName() == null));
+
         verify(jdbc, times(1)).update(contains("INSERT INTO admin_approval_requests"), eq(1L), eq(10L), eq(50L), any());
         verify(jdbc, never()).update(contains("INSERT INTO admin_approval_requests"), eq(1L), eq(11L), any(), any());
         verify(jdbc, never()).update(contains("INSERT INTO ledger_entries"), any(Object[].class));

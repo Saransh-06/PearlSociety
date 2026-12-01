@@ -38,11 +38,11 @@ RUN chown -R pearl:pearl /app
 
 USER pearl
 
-# Cloud Run uses PORT env var (default 8080)
+# Render / Cloud Run inject PORT env var (default 8080)
 ENV PORT=8080
 EXPOSE 8080
 
 # JVM tuning for containers
 ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Djava.security.egd=file:/dev/./urandom"
 
-ENTRYPOINT ["sh", "-c", "java ${JAVA_OPTS} -Dserver.port=${PORT} -jar app.jar"]
+ENTRYPOINT ["sh", "-c", "java ${JAVA_OPTS} -Dserver.address=0.0.0.0 -Dserver.port=${PORT} -jar app.jar"]
