@@ -2,8 +2,12 @@
 -- Forward-only migration for MySQL 8.0.16+.
 
 ALTER TABLE payment_submissions
-    ADD COLUMN gemini_model VARCHAR(100) NULL AFTER ai_raw_response,
-    ADD COLUMN ai_processing_status ENUM('succeeded', 'failed', 'not_configured', 'skipped') NOT NULL DEFAULT 'skipped' AFTER gemini_model,
+    ADD COLUMN gemini_model VARCHAR(100) NULL AFTER ai_raw_response;
+
+ALTER TABLE payment_submissions
+    ADD COLUMN ai_processing_status ENUM('succeeded', 'failed', 'not_configured', 'skipped') NOT NULL DEFAULT 'skipped' AFTER gemini_model;
+
+ALTER TABLE payment_submissions
     ADD COLUMN ai_error_message VARCHAR(500) NULL AFTER ai_processing_status;
 
 ALTER TABLE bank_transactions

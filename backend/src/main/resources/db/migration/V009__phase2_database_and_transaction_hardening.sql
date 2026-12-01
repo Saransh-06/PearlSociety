@@ -6,7 +6,9 @@ ALTER TABLE admin_approval_requests
     ADD COLUMN active_bank_tx_id BIGINT
         GENERATED ALWAYS AS (
             CASE WHEN status IN ('pending', 'approved') THEN bank_transaction_id ELSE NULL END
-        ) STORED AFTER bank_transaction_id,
+        ) VIRTUAL AFTER bank_transaction_id;
+
+ALTER TABLE admin_approval_requests
     ADD CONSTRAINT uq_approval_req_active_bank_tx UNIQUE (society_id, active_bank_tx_id);
 
 ALTER TABLE admin_decisions

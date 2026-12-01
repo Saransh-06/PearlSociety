@@ -5,10 +5,27 @@
 ALTER TABLE email_otps
     MODIFY COLUMN purpose ENUM('signup_verification', 'login', 'admin_login', 'password_reset', 'email_change') NOT NULL;
 
-ALTER TABLE email_otp_limits
-    MODIFY COLUMN purpose ENUM('signup_verification', 'login', 'admin_login', 'password_reset', 'email_change') NOT NULL;
+-- TiDB does not support MODIFY COLUMN on a column that participates in a PRIMARY KEY.
+-- Rebuild email_otp_limits with VARCHAR(32) + CHECK constraint while preserving existing rows.
+CREATE TABLE email_otp_limits_v6 (
+    normalized_email VARCHAR(255) NOT NULL,
+    purpose VARCHAR(32) NOT NULL,
+    window_started_at DATETIME(6) NOT NULL,
+    request_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    last_requested_at DATETIME(6) NULL,
+    PRIMARY KEY (normalized_email, purpose),
+    CONSTRAINT chk_otp_limit_purpose CHECK (purpose IN ('signup_verification', 'login', 'admin_login', 'password_reset', 'email_change')),
+    CONSTRAINT chk_otp_limit_v6_count CHECK (request_count <= 3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-CREATE TABLE pending_resident_signups (
+INSERT INTO email_otp_limits_v6 (normalized_email, purpose, window_started_at, request_count, last_requested_at)
+SELECT normalized_email, CAST(purpose AS CHAR(32)), window_started_at, request_count, last_requested_at
+FROM email_otp_limits;
+
+DROP TABLE email_otp_limits;
+RENAME TABLE email_otp_limits_v6 TO email_otp_limits;
+
+CREATE TABLE IF NOT EXISTS pending_resident_signups (
     id BIGINT NOT NULL AUTO_INCREMENT,
     email VARCHAR(255) NOT NULL,
     normalized_email VARCHAR(255) NOT NULL,
@@ -32,7 +49,7 @@ CREATE TABLE pending_resident_signups (
     INDEX idx_pending_signup_expiry (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-CREATE TABLE admin_credentials (
+CREATE TABLE IF NOT EXISTS admin_credentials (
     id BIGINT NOT NULL AUTO_INCREMENT,
     society_id BIGINT NOT NULL,
     membership_id BIGINT NOT NULL,

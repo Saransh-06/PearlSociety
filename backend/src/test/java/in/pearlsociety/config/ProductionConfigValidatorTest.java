@@ -10,27 +10,26 @@ import static org.junit.jupiter.api.Assertions.*;
 class ProductionConfigValidatorTest {
 
     @Test
-    void afterPropertiesSet_missingSettings_throwsWithoutPrintingValues() {
+    void validate_missingRequiredSettings_throwsWithoutPrintingValues() {
         MockEnvironment env = new MockEnvironment()
                 .withProperty("pearl.auth.jwt-secret", "short-secret-value")
                 .withProperty("pearl.auth.otp-pepper", "short")
-                .withProperty("pearl.storage.provider", "local")
+                .withProperty("pearl.storage.provider", "gcs")
                 .withProperty("pearl.auth.refresh-cookie-secure", "false")
                 .withProperty("pearl.cors.allowed-origins", "*");
 
         ProductionConfigValidator validator = new ProductionConfigValidator(env);
-        IllegalStateException ex = assertThrows(IllegalStateException.class, validator::afterPropertiesSet);
+        IllegalStateException ex = assertThrows(IllegalStateException.class, validator::validate);
         String msg = ex.getMessage();
         assertTrue(msg.contains("JWT_SECRET"));
         assertTrue(msg.contains("OTP_PEPPER"));
         assertTrue(msg.contains("GCS_BUCKET"));
         assertTrue(msg.contains("DB_PASSWORD"));
-        assertTrue(msg.contains("SMTP_PASSWORD"));
         assertFalse(msg.contains("short-secret-value"));
     }
 
     @Test
-    void afterPropertiesSet_validCloudSettings_passes() {
+    void validate_validCloudSettingsWithoutOptionalSmtpOrGemini_passes() {
         String validJwt = Base64.getEncoder().encodeToString(new byte[32]);
         MockEnvironment env = new MockEnvironment()
                 .withProperty("pearl.auth.jwt-secret", validJwt)
@@ -38,15 +37,11 @@ class ProductionConfigValidatorTest {
                 .withProperty("DB_HOST", "10.0.0.5")
                 .withProperty("spring.datasource.username", "pearl_app")
                 .withProperty("spring.datasource.password", "super-secret-db-pass")
-                .withProperty("spring.mail.username", "noreply@pearlsociety.in")
-                .withProperty("spring.mail.password", "app-password-placeholder")
-                .withProperty("pearl.auth.email-from", "noreply@pearlsociety.in")
-                .withProperty("pearl.storage.provider", "gcs")
-                .withProperty("pearl.storage.bucket", "pearl-society-proofs-prod")
+                .withProperty("pearl.storage.provider", "local")
                 .withProperty("pearl.auth.refresh-cookie-secure", "true")
                 .withProperty("pearl.cors.allowed-origins", "https://pearlsociety.in");
 
         ProductionConfigValidator validator = new ProductionConfigValidator(env);
-        assertDoesNotThrow(validator::afterPropertiesSet);
+        assertDoesNotThrow(validator::validate);
     }
 }
