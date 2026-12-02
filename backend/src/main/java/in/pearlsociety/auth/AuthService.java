@@ -1,7 +1,9 @@
 package in.pearlsociety.auth;
 
 import in.pearlsociety.auth.AuthDtos.AdminChangePasswordRequest;
+import in.pearlsociety.auth.AuthDtos.AdminForgotPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.AdminLoginRequest;
+import in.pearlsociety.auth.AuthDtos.AdminResetPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentSignupRequest;
 import in.pearlsociety.auth.AuthDtos.SignupRequest;
 import in.pearlsociety.auth.AuthDtos.VerifyOtpRequest;
@@ -302,6 +304,139 @@ public class AuthService {
                 INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, request_id, ip_address)
                 VALUES (?, ?, 'auth.admin_password_changed', 'admin_credential', ?, ?, ?)
                 """, request.society_id(), userId, row.get("cred_id"), requestId, ip);
+    }
+
+    /**
+     * Step 1 of Society Admin forgotten-password reset:
+     * Applies rate limiting first and always returns without revealing whether an admin account exists.
+     */
+    @Transactional(noRollbackFor = AuthException.class)
+    public void requestAdminPasswordReset(AdminForgotPasswordRequest request, String requestIp) {
+        if (mailer == null || !mailer.isConfigured()) {
+            throw new AuthException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_NOT_CONFIGURED",
+                    "Password reset is unavailable because email delivery is not configured.");
+        }
+        String email = normalizeEmail(request.email());
+        enforceRequestLimit(email, "password_reset");
+
+        LocalDateTime now = utcNow();
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT u.id AS user_id
+                FROM users u
+                JOIN society_memberships sm ON sm.user_id = u.id AND sm.society_id = ?
+                JOIN societies s ON s.id = sm.society_id
+                JOIN admin_credentials ac ON ac.membership_id = sm.id AND ac.society_id = sm.society_id
+                WHERE u.normalized_email = ?
+                  AND u.account_status = 'active'
+                  AND u.email_verified = TRUE
+                  AND s.active = TRUE
+                  AND sm.status = 'active'
+                  AND sm.role IN ('admin', 'treasurer')
+                LIMIT 1
+                """, request.society_id(), email);
+        if (rows.isEmpty()) {
+            return;
+        }
+        long userId = ((Number) rows.getFirst().get("user_id")).longValue();
+        issueRawOtp(userId, email, "password_reset", requestIp, now);
+        auditAdminAuth(request.society_id(), userId, "auth.admin_password_reset_requested",
+                "Admin password reset code issued", requestIp);
+    }
+
+    /**
+     * Step 2 of Society Admin forgotten-password reset:
+     * Validates single-use HMAC-hashed OTP, updates Argon2id password hash, consumes OTP,
+     * and revokes all active refresh sessions without altering role, membership, email, or status.
+     */
+    @Transactional(noRollbackFor = AuthException.class)
+    public void resetAdminPassword(AdminResetPasswordRequest request, String requestId, String requestIp) {
+        if (mailer == null || !mailer.isConfigured()) {
+            throw new AuthException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_NOT_CONFIGURED",
+                    "Password reset is unavailable because email delivery is not configured.");
+        }
+        String email = normalizeEmail(request.email());
+        LocalDateTime now = utcNow();
+
+        List<Map<String, Object>> otpRows = jdbc.queryForList("""
+                SELECT id, user_id, otp_hash, attempts, max_attempts, expires_at
+                FROM email_otps
+                WHERE normalized_email = ? AND purpose = 'password_reset'
+                  AND consumed_at IS NULL AND invalidated_at IS NULL
+                ORDER BY id DESC LIMIT 1 FOR UPDATE
+                """, email);
+        if (otpRows.isEmpty()) {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+        Map<String, Object> otp = otpRows.getFirst();
+        long otpId = ((Number) otp.get("id")).longValue();
+        int attempts = ((Number) otp.get("attempts")).intValue();
+        int maxAttempts = ((Number) otp.get("max_attempts")).intValue();
+        LocalDateTime expires = toLocalDateTime(otp.get("expires_at"));
+
+        if (expires == null || !expires.isAfter(now)) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+        if (attempts >= maxAttempts) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.TOO_MANY_REQUESTS, "OTP_MAX_ATTEMPTS", "Too many incorrect attempts");
+        }
+
+        byte[] expected = HexFormat.of().parseHex((String) otp.get("otp_hash"));
+        byte[] supplied = HexFormat.of().parseHex(hmacOtp(request.otp()));
+        if (!MessageDigest.isEqual(expected, supplied)) {
+            int next = attempts + 1;
+            jdbc.update("UPDATE email_otps SET attempts = ?, invalidated_at = ? WHERE id = ?",
+                    next, next >= maxAttempts ? timestamp(now) : null, otpId);
+            if (next >= maxAttempts) {
+                throw new AuthException(HttpStatus.TOO_MANY_REQUESTS, "OTP_MAX_ATTEMPTS", "Too many incorrect attempts");
+            }
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+
+        List<Map<String, Object>> credRows = jdbc.queryForList("""
+                SELECT u.id AS user_id, ac.id AS cred_id
+                FROM users u
+                JOIN society_memberships sm ON sm.user_id = u.id AND sm.society_id = ?
+                JOIN societies s ON s.id = sm.society_id
+                JOIN admin_credentials ac ON ac.membership_id = sm.id AND ac.society_id = sm.society_id
+                WHERE u.normalized_email = ?
+                  AND u.account_status = 'active'
+                  AND u.email_verified = TRUE
+                  AND s.active = TRUE
+                  AND sm.status = 'active'
+                  AND sm.role IN ('admin', 'treasurer')
+                LIMIT 1
+                FOR UPDATE
+                """, request.society_id(), email);
+        if (credRows.isEmpty()) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+
+        long userId = ((Number) credRows.getFirst().get("user_id")).longValue();
+        long credId = ((Number) credRows.getFirst().get("cred_id")).longValue();
+        String newHash = passwordEncoder.encode(request.new_password());
+
+        jdbc.update("""
+                UPDATE admin_credentials
+                SET password_hash = ?, must_change_password = FALSE, failed_attempts = 0,
+                    locked_until = NULL, password_updated_at = ?, updated_at = ?
+                WHERE id = ?
+                """, newHash, timestamp(now), timestamp(now), credId);
+
+        jdbc.update("UPDATE email_otps SET consumed_at = ? WHERE id = ?", timestamp(now), otpId);
+
+        jdbc.update("""
+                UPDATE auth_sessions
+                SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL
+                """, timestamp(now), userId);
+
+        jdbc.update("""
+                INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, request_id, ip_address)
+                VALUES (?, ?, 'auth.admin_password_reset', 'admin_credential', ?, ?, ?)
+                """, request.society_id(), userId, credId, requestId, requestIp);
     }
 
     private void issueOtp(String email, String purpose, String requestIp) {

@@ -307,7 +307,7 @@ Configure these environment variables in the Render service dashboard (never com
 - **TiDB Cloud**: `DB_HOST`, `DB_PORT=4000`, `DB_NAME=pearl_society`, `DB_USER`, `DB_PASSWORD`
 - **Brevo**: `MAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (verified in Brevo), `BREVO_SENDER_NAME=Pearl Society`
 - **Cloudflare R2**: `PROOF_STORAGE_PROVIDER=r2`, `R2_ENDPOINT` (or `R2_ACCOUNT_ID`), `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_REGION=auto`
-- **Gemini AI**: `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-1.5-flash`, `GEMINI_TIMEOUT_SECONDS=25`, `GEMINI_MAX_RETRIES=2`, `GEMINI_RATE_LIMIT_PER_MINUTE=30`
+- **Gemini AI**: `GEMINI_EXTRACTION_ENABLED=false` (set `true` only after confirming terms/billing), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-1.5-flash`, `GEMINI_TIMEOUT_SECONDS=25`, `GEMINI_MAX_RETRIES=2`, `GEMINI_RATE_LIMIT_PER_MINUTE=30`
 
 ### 7.3 TiDB Cloud Networking
 - In TiDB Cloud Console -> Cluster -> **Networking / IP Access List**, add Render's outbound IP addresses (available in the Render service's **Outbound IPs** panel) or temporary CIDR during setup, and enforce TLS (`sslMode=VERIFY_IDENTITY`).
@@ -324,9 +324,11 @@ Configure these environment variables in the Render service dashboard (never com
 - Copy the S3 endpoint (`https://<ACCOUNT_ID>.r2.cloudflarestorage.com`), Access Key ID, and Secret Access Key into Render secrets (`R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_REGION=auto`).
 
 ### 7.6 Gemini API Privacy & Cost Controls
-- `GEMINI_API_KEY` stays strictly on the Render backend; the frontend never calls Gemini directly.
+- `GEMINI_EXTRACTION_ENABLED` defaults to `false`; when disabled or when `GEMINI_API_KEY` is unset, uploads succeed and route safely to `pending_review` for manual admin verification.
+- `GEMINI_API_KEY` stays strictly on the Render backend; the frontend never calls Gemini directly, and raw model output, prompts, UTRs, and document contents are never logged or persisted.
+- **Unpaid / Free Tier Prohibition for Real Financial Data**: Do **not** send real payment proofs, UTRs, or bank statements to Gemini's unpaid/free tier. Operators must use **only synthetic or redacted data** on the free tier and must review Google's current Gemini API data-use terms (and enable a paid billing-enabled tier with appropriate data-retention settings) before processing real financial documents.
 - `ReconciliationService` omits resident/payer names (`payerName=null`) from candidate match payloads sent to `GeminiMatchProposer`.
-- All AI outputs remain **advisory**: deterministic backend rules verify UTR equality, amount, date tolerance, society scope, and duplicate prevention before creating `admin_approval_requests`, and all failures safely fall back to manual review.
+- All AI outputs remain **advisory**: deterministic backend rules verify UTR equality, amount, date tolerance, society scope, and duplicate prevention before creating `admin_approval_requests`, and all failures safely fall back to manual review. Never auto-approve or auto-settle invoices from extraction alone.
 
 ### 7.7 Cloudflare Pages Frontend Setup
 - Connect the repository in **Cloudflare Pages**:
@@ -354,3 +356,53 @@ Free tiers are **not guaranteed zero-cost** and carry operational limits that ca
 - **Cloudflare R2 Free Tier**: Includes monthly storage and Class A/B operation allowances; usage beyond the included tier is billed per GB/operation.
 - **Gemini API Free Tier**: Subject to strict RPM/RPD rate limits and data-use terms (for production privacy commitments, use a paid billing-enabled tier).
 - **Cloudflare Pages**: Subject to monthly build limits and bandwidth/request terms.
+
+---
+
+## 8. Invitation-Gated Society Registration (Platform Operator Runbook)
+
+### 8.1 Backend Secrets
+Set both secrets in the **Render** service environment (at least 32 random characters each; never commit or expose to the frontend). If either is omitted, the registration endpoints return `503` and the rest of the application continues operating normally:
+- `PLATFORM_OPERATOR_TOKEN`: protects `/api/v1/operator/society-invitations/**` via `X-Operator-Token`.
+- `INVITATION_TOKEN_PEPPER`: HMAC-SHA256 pepper used to hash single-use invitation tokens in `society_registration_invitations.token_hash`.
+
+### 8.2 Creating & Sharing a One-Time Invite
+1. Generate an invite from a trusted terminal (the raw token is returned once and never stored in plaintext):
+   ```bash
+   curl -s -X POST "https://<render-url>/api/v1/operator/society-invitations" \
+     -H "X-Operator-Token: $PLATFORM_OPERATOR_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"society_name_hint":"Pearl Heights CHS","expires_in_hours":48}'
+   ```
+2. Share the resulting `https://<pages-url>/?invite=<invite_token>` link securely with the onboarding society admin.
+
+### 8.3 Client Registration & Verification
+1. The client opens `https://<pages-url>/?invite=<invite_token>`.
+2. They enter society details, building/wing names, flat unit numbers with monthly maintenance rates, and the first admin's name, email, and password (minimum 12 characters, hashed with Argon2id).
+3. On submit, the backend creates the society, buildings, flats, unverified admin user, active admin membership, and `admin_credentials` atomically, consumes the invitation, and sends a 6-digit `signup_verification` email OTP.
+4. The admin verifies the 6-digit OTP to activate `email_verified = true` and enters the admin portal. Subsequent sign-ins use the standard Admin Password + Email OTP flow.
+
+### 8.4 Listing & Revoking Unused Invites
+- List invitation metadata (`id`, `society_name_hint`, `expires_at`, `used_at`, `revoked_at`, `created_society_id`):
+  ```bash
+  curl -s "https://<render-url>/api/v1/operator/society-invitations" \
+    -H "X-Operator-Token: $PLATFORM_OPERATOR_TOKEN"
+  ```
+- Revoke an unused invite by ID:
+  ```bash
+  curl -s -X POST "https://<render-url>/api/v1/operator/society-invitations/<id>/revoke" \
+    -H "X-Operator-Token: $PLATFORM_OPERATOR_TOKEN"
+  ```
+
+### 8.5 Exact Migration & Deployment Order (TiDB -> Render -> Cloudflare Pages)
+1. **TiDB Cloud**: Ensure Render's outbound IPs are allowlisted in TiDB Cloud Networking. Do not reset or drop existing tables.
+2. **Render (Backend)**: Push code and deploy the Docker service (`render.yaml`). Spring Boot startup runs Flyway forward-only migrations (`V010`, `V011`) against TiDB and validates schema compatibility (`ddl-auto: validate`). Confirm `/api/v1/health/ready` returns `200 OK`.
+3. **Cloudflare Pages (Frontend)**: Deploy with `npm run build` (`out/`) and `NEXT_PUBLIC_API_URL=https://<render-url>/api/v1` so the static export includes the invitation registration view (`/?invite=...`).
+
+### 8.6 Admin Forgotten-Password Reset
+- **Required Render Settings**: `MAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and `OTP_PEPPER` (>= 32 chars). If email delivery is not configured, password reset returns `503` without affecting normal login.
+- **Reset Steps**:
+  1. On the **Society Admin** login tab, click **Forgot password?**, select the society, enter the provisioned admin email, and submit (`POST /api/v1/auth/admin/forgot-password`). The API always returns a generic `202` message to prevent account enumeration.
+  2. Enter the 6-digit single-use reset code from email (5-minute TTL, max 5 attempts, stored only as `HMAC-SHA256`) and choose a new password (min 12 chars, hashed with Argon2id) via `POST /api/v1/auth/admin/reset-password`.
+  3. All existing refresh sessions for that user are revoked, `auth.admin_password_reset` is audited, and the admin signs in with the new password + standard `admin_login` email OTP.
+- **Note**: New society registration remains strictly invitation-only (`/?invite=<token>`). Password reset never creates accounts or modifies roles/memberships.

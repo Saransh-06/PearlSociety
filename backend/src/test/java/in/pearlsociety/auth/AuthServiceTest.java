@@ -357,6 +357,86 @@ class AuthServiceTest {
         assertEquals("INVALID_CREDENTIALS", ex.code());
     }
 
+    @Test
+    void requestAdminPasswordReset_unconfiguredMailer_throws503() {
+        when(mailer.isConfigured()).thenReturn(false);
+
+        AuthException ex = assertThrows(AuthException.class, () -> authService.requestAdminPasswordReset(
+                new AuthDtos.AdminForgotPasswordRequest(1L, "admin@example.com"), "127.0.0.1"));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.status());
+        assertEquals("EMAIL_NOT_CONFIGURED", ex.code());
+    }
+
+    @Test
+    void requestAdminPasswordReset_nonAdminOrRateLimited_genericOr429() {
+        when(mailer.isConfigured()).thenReturn(true);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        when(jdbc.queryForMap(contains("FROM email_otp_limits"), eq("unknown@example.com"), eq("password_reset")))
+                .thenReturn(Map.of("window_started_at", Timestamp.valueOf(now), "request_count", 0));
+        when(jdbc.queryForList(contains("FROM users u"), eq(1L), eq("unknown@example.com")))
+                .thenReturn(List.of());
+
+        assertDoesNotThrow(() -> authService.requestAdminPasswordReset(
+                new AuthDtos.AdminForgotPasswordRequest(1L, "unknown@example.com"), "127.0.0.1"));
+        verify(mailer, never()).send(anyString(), anyString(), anyString());
+
+        when(jdbc.queryForMap(contains("FROM email_otp_limits"), eq("spam@example.com"), eq("password_reset")))
+                .thenReturn(Map.of(
+                        "window_started_at", Timestamp.valueOf(now),
+                        "request_count", 3,
+                        "last_requested_at", Timestamp.valueOf(now.minusSeconds(90))));
+
+        AuthException rateEx = assertThrows(AuthException.class, () -> authService.requestAdminPasswordReset(
+                new AuthDtos.AdminForgotPasswordRequest(1L, "spam@example.com"), "127.0.0.1"));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, rateEx.status());
+    }
+
+    @Test
+    void resetAdminPassword_expiredCode_failsWithoutUpdatingPassword() {
+        when(mailer.isConfigured()).thenReturn(true);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        when(jdbc.queryForList(contains("FROM email_otps"), eq("admin@example.com")))
+                .thenReturn(List.of(Map.of(
+                        "id", 88L, "user_id", 10L, "otp_hash", hmac("123456"),
+                        "attempts", 0, "max_attempts", 5,
+                        "expires_at", Timestamp.valueOf(now.minusMinutes(1)))));
+
+        AuthException ex = assertThrows(AuthException.class, () -> authService.resetAdminPassword(
+                new AuthDtos.AdminResetPasswordRequest(1L, "admin@example.com", "123456", "NewStrongPass#123"),
+                "req-rst1", "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.status());
+        assertEquals("INVALID_RESET_CODE", ex.code());
+        verify(jdbc, never()).update(contains("UPDATE admin_credentials"), any(), any(), any(), any());
+    }
+
+    @Test
+    void resetAdminPassword_validCode_hashesWithArgon2ConsumesOtpRevokesSessionsAndPreservesRole() {
+        when(mailer.isConfigured()).thenReturn(true);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        when(jdbc.queryForList(contains("FROM email_otps"), eq("admin@example.com")))
+                .thenReturn(List.of(Map.of(
+                        "id", 89L, "user_id", 10L, "otp_hash", hmac("654321"),
+                        "attempts", 0, "max_attempts", 5,
+                        "expires_at", Timestamp.valueOf(now.plusMinutes(4)))));
+        when(jdbc.queryForList(contains("FROM users u"), eq(1L), eq("admin@example.com")))
+                .thenReturn(List.of(Map.of("user_id", 10L, "cred_id", 5L)));
+
+        authService.resetAdminPassword(
+                new AuthDtos.AdminResetPasswordRequest(1L, "admin@example.com", "654321", "NewStrongPass#123"),
+                "req-rst2", "127.0.0.1");
+
+        org.mockito.ArgumentCaptor<String> hashCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(jdbc).update(contains("UPDATE admin_credentials"), hashCaptor.capture(), any(), any(), eq(5L));
+        assertTrue(hashCaptor.getValue().startsWith("$argon2id$"));
+        assertFalse(hashCaptor.getValue().contains("NewStrongPass#123"));
+
+        verify(jdbc).update(contains("UPDATE email_otps SET consumed_at"), any(), eq(89L));
+        verify(jdbc).update(contains("UPDATE auth_sessions"), any(), eq(10L));
+        verify(jdbc).update(contains("auth.admin_password_reset"), eq(1L), eq(10L), eq(5L), eq("req-rst2"), eq("127.0.0.1"));
+        verify(jdbc, never()).update(contains("UPDATE society_memberships"), any(Object[].class));
+        verify(jdbc, never()).update(contains("UPDATE users"), any(Object[].class));
+    }
+
     private static String hmac(String otp) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");

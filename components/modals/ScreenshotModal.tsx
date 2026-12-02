@@ -9,13 +9,21 @@ import {
   fetchProofBlobUrl,
 } from '@/lib/api-client';
 
+interface ApprovePayload {
+  bank_transaction_id?: number;
+  notes?: string;
+  verified_utr?: string;
+  verified_amount?: number;
+  verified_date?: string;
+}
+
 interface ScreenshotModalProps {
   isOpen: boolean;
   societyId: number;
   submission: SubmissionRecord | null;
   unconsumedBankTransactions?: BankTransactionRecord[];
   canDecide?: boolean;
-  onApprove?: (submissionId: number, bankTxId?: number, notes?: string) => Promise<void>;
+  onApprove?: (submissionId: number, payload: ApprovePayload) => Promise<void>;
   onReject?: (submissionId: number, reason: string) => Promise<void>;
   onClose: () => void;
 }
@@ -36,6 +44,9 @@ export function ScreenshotModal({
   const [proofError, setProofError] = useState<string | null>(null);
 
   const [selectedBankTxId, setSelectedBankTxId] = useState<number | ''>('');
+  const [verifiedAmount, setVerifiedAmount] = useState('');
+  const [verifiedUtr, setVerifiedUtr] = useState('');
+  const [verifiedDate, setVerifiedDate] = useState('');
   const [approvalNotes, setApprovalNotes] = useState('');
   const [rejectReason, setRejectReason] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -44,6 +55,9 @@ export function ScreenshotModal({
   useEffect(() => {
     if (!isOpen || !submission) return;
     setSelectedBankTxId(submission.matched_bank_tx_id ?? '');
+    setVerifiedAmount(submission.extracted_amount !== null && submission.extracted_amount !== undefined ? String(submission.extracted_amount) : '');
+    setVerifiedUtr(submission.extracted_utr ?? '');
+    setVerifiedDate(submission.extracted_date ?? '');
     setApprovalNotes('');
     setRejectReason('');
     setActionError(null);
@@ -84,13 +98,24 @@ export function ScreenshotModal({
   const handleApprove = async () => {
     if (!onApprove) return;
     setActionError(null);
+    const parsedAmount = verifiedAmount.trim() !== '' ? Number(verifiedAmount.trim()) : undefined;
+    if (parsedAmount !== undefined && (!Number.isFinite(parsedAmount) || parsedAmount <= 0)) {
+      setActionError('Verified amount must be a positive number.');
+      return;
+    }
+    if (verifiedDate.trim() !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(verifiedDate.trim())) {
+      setActionError('Verified date must use YYYY-MM-DD format.');
+      return;
+    }
     setSubmitting(true);
     try {
-      await onApprove(
-        submission.id,
-        selectedBankTxId === '' ? undefined : Number(selectedBankTxId),
-        approvalNotes.trim() || undefined
-      );
+      await onApprove(submission.id, {
+        bank_transaction_id: selectedBankTxId === '' ? undefined : Number(selectedBankTxId),
+        notes: approvalNotes.trim() || undefined,
+        verified_utr: verifiedUtr.trim() || undefined,
+        verified_amount: parsedAmount,
+        verified_date: verifiedDate.trim() || undefined,
+      });
       onClose();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Approval failed');
@@ -170,29 +195,89 @@ export function ScreenshotModal({
               </span>
             </div>
 
-            <div className="rounded-xl bg-white p-4 border border-slate-200 space-y-2 text-xs">
-              <h4 className="font-bold uppercase tracking-wider text-slate-500 flex items-center space-x-1.5">
-                <ShieldCheck className="h-4 w-4 text-sky-600" />
-                <span>Extracted Claim</span>
-              </h4>
+            <div className="rounded-xl bg-white p-4 border border-slate-200 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-bold uppercase tracking-wider text-slate-500 flex items-center space-x-1.5">
+                  <ShieldCheck className="h-4 w-4 text-sky-600" />
+                  <span>AI-Assisted Extraction</span>
+                </h4>
+                <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 border border-sky-200">
+                  {isActionable ? 'Verify & Edit' : 'Advisory'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Extracted values are AI-assisted and advisory only. Verify against the proof and bank statement before approving.
+              </p>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Resident</span>
                 <span className="font-semibold text-slate-900">{submission.resident_name || '—'}</span>
               </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Amount</span>
-                <span className="font-extrabold text-slate-900">
-                  {submission.extracted_amount !== null ? `₹${Number(submission.extracted_amount).toLocaleString('en-IN')}` : 'Unreadable'}
-                </span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">UTR</span>
-                <span className="font-mono font-bold text-slate-900">{submission.extracted_utr || 'Unreadable'}</span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="text-slate-500">Date</span>
-                <span className="font-medium text-slate-800">{submission.extracted_date || 'N/A'}</span>
-              </div>
+              {isActionable ? (
+                <div className="space-y-2 pt-1">
+                  <div>
+                    <label htmlFor="modal-verified-amount" className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      Amount (₹)
+                    </label>
+                    <input
+                      id="modal-verified-amount"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={verifiedAmount}
+                      onChange={(e) => setVerifiedAmount(e.target.value)}
+                      placeholder="Unreadable — enter amount"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="modal-verified-utr" className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      UTR / Reference
+                    </label>
+                    <input
+                      id="modal-verified-utr"
+                      type="text"
+                      value={verifiedUtr}
+                      onChange={(e) => setVerifiedUtr(e.target.value)}
+                      placeholder="Unreadable — enter UTR"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="modal-verified-date" className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      Transaction Date (YYYY-MM-DD)
+                    </label>
+                    <input
+                      id="modal-verified-date"
+                      type="date"
+                      value={verifiedDate}
+                      onChange={(e) => setVerifiedDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-between py-1 border-b border-slate-100">
+                    <span className="text-slate-500">Amount</span>
+                    <span className="font-extrabold text-slate-900">
+                      {submission.extracted_amount !== null ? `₹${Number(submission.extracted_amount).toLocaleString('en-IN')}` : 'Unreadable'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-100">
+                    <span className="text-slate-500">UTR</span>
+                    <span className="font-mono font-bold text-slate-900">{submission.extracted_utr || 'Unreadable'}</span>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <span className="text-slate-500">Date</span>
+                    <span className="font-medium text-slate-800">{submission.extracted_date || 'N/A'}</span>
+                  </div>
+                </>
+              )}
+              {submission.matched_bank_tx_id && (
+                <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-[11px] text-emerald-800">
+                  Proposed bank match: <span className="font-bold">#{submission.matched_bank_tx_id}</span> (requires your explicit approval)
+                </div>
+              )}
             </div>
 
             {submission.review_notes && (

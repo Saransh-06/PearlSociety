@@ -80,6 +80,7 @@ public class BrevoEmailSender implements EmailSender {
         String label = switch (purpose) {
             case "login" -> "sign-in";
             case "admin_login" -> "admin sign-in";
+            case "password_reset" -> "admin password reset";
             default -> "email verification";
         };
         String textContent = "Your Pearl Society " + label

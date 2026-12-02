@@ -26,6 +26,7 @@ import { ScreenshotModal } from '@/components/modals/ScreenshotModal';
 import { AuthScreen } from '@/components/auth/AuthScreen';
 import { OnboardingScreen } from '@/components/auth/OnboardingScreen';
 import { PearlLoadingScreen } from '@/components/auth/PearlLoadingScreen';
+import { SocietyRegistrationScreen } from '@/components/auth/SocietyRegistrationScreen';
 import {
   AdminDashboardData,
   AdminFlatSummary,
@@ -35,6 +36,7 @@ import {
   BankTransactionRecord,
   CurrentUser,
   DecisionRecord,
+  InvoiceRecord,
   JoinRequestItem,
   LedgerRecord,
   MembershipInfo,
@@ -48,10 +50,12 @@ import {
   approveSubmission,
   assignTreasurer,
   changeAdminPassword,
+  createBill,
   fetchAdminAuditLogs,
   fetchAdminDashboard,
   fetchAdminDecisions,
   fetchAdminFlatsSummary,
+  fetchAdminInvoices,
   fetchAdminJoinRequests,
   fetchAdminLedger,
   fetchAdminMemberships,
@@ -67,10 +71,14 @@ import {
   generateMonthlyInvoices,
   importBankStatement,
   logout,
+  manualSettleInvoice,
   markAllNotificationsRead,
   markNotificationRead,
+  previewBill,
+  previewReminder,
   rejectJoinRequest,
   rejectSubmission,
+  sendReminder,
   setAccessToken,
   setOnSessionExpired,
   tryRefreshAccessToken,
@@ -78,6 +86,7 @@ import {
 
 export default function PearlSocietyHome() {
   const [booting, setBooting] = useState(true);
+  const [inviteToken, setInviteToken] = useState<string | null>(null);
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string | null>(null);
   const [selectedMembershipId, setSelectedMembershipId] = useState<number | null>(null);
@@ -102,6 +111,8 @@ export default function PearlSocietyHome() {
   const [bankImports, setBankImports] = useState<BankImportRecord[]>([]);
   const [bankTransactions, setBankTransactions] = useState<BankTransactionRecord[]>([]);
   const [flatsSummary, setFlatsSummary] = useState<AdminFlatSummary[]>([]);
+  const [adminInvoices, setAdminInvoices] = useState<InvoiceRecord[]>([]);
+  const [selectedAdminFlatId, setSelectedAdminFlatId] = useState<number | 'all'>('all');
   const [adminLedger, setAdminLedger] = useState<LedgerRecord[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequestItem[]>([]);
   const [membershipsList, setMembershipsList] = useState<MembershipListItem[]>([]);
@@ -125,11 +136,57 @@ export default function PearlSocietyHome() {
   // Modal inspection
   const [inspectingSubmission, setInspectingSubmission] = useState<SubmissionRecord | null>(null);
 
+  // Separate bill creation state
+  const [billTitle, setBillTitle] = useState('');
+  const [billCategory, setBillCategory] = useState('water');
+  const [billDesc, setBillDesc] = useState('');
+  const [billAmount, setBillAmount] = useState('');
+  const [billDueDate, setBillDueDate] = useState(() => new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
+  const [billApplicability, setBillApplicability] = useState<'single_flat' | 'all_active_flats'>('all_active_flats');
+  const [billFlatId, setBillFlatId] = useState<number | ''>('');
+  const [billIdemKey, setBillIdemKey] = useState(() => `bill-${Date.now()}`);
+  const [billPreview, setBillPreview] = useState<{ affected_flats_count: number; total_amount: number } | null>(null);
+  const [billFeedback, setBillFeedback] = useState<string | null>(null);
+  const [billError, setBillError] = useState<string | null>(null);
+
+  // Manual settlement modal state
+  const [settlingInvoice, setSettlingInvoice] = useState<InvoiceRecord | null>(null);
+  const [settleAmount, setSettleAmount] = useState('');
+  const [settleMethod, setSettleMethod] = useState('cash');
+  const [settleRef, setSettleRef] = useState('');
+  const [settleReason, setSettleReason] = useState('');
+  const [settleError, setSettleError] = useState<string | null>(null);
+  const [settling, setSettling] = useState(false);
+
+  // Payment reminder modal state
+  const [reminderFlatId, setReminderFlatId] = useState<number | null>(null);
+  const [reminderInvoiceIds, setReminderInvoiceIds] = useState<number[]>([]);
+  const [reminderCustomMsg, setReminderCustomMsg] = useState('');
+  const [reminderPreviewData, setReminderPreviewData] = useState<{
+    unit_number: string;
+    resident_name: string;
+    resident_has_email: boolean;
+    recipient_masked_email: string | null;
+    total_balance: number;
+    message_preview: string;
+    email_provider_configured: boolean;
+  } | null>(null);
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const [reminderFeedback, setReminderFeedback] = useState<string | null>(null);
+  const [sendingReminder, setSendingReminder] = useState(false);
+
   const activeMemberships: MembershipInfo[] = (user?.memberships || []).filter((m) => m.status === 'active');
   const activeMembership =
     activeMemberships.find((m) => m.membership_id === selectedMembershipId) || activeMemberships[0] || null;
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('invite');
+      if (token && token.trim()) {
+        setInviteToken(token.trim());
+      }
+    }
     setOnSessionExpired(() => {
       setUser(null);
       setAccessToken(null);
@@ -190,12 +247,13 @@ export default function PearlSocietyHome() {
         }
       } else {
         const isFullAdmin = activeMembership.role === 'admin';
-        const [dash, subs, imports, bankTxs, flats, ledger, decs, audits, joins, members] = await Promise.all([
+        const [dash, subs, imports, bankTxs, flats, invs, ledger, decs, audits, joins, members] = await Promise.all([
           fetchAdminDashboard(societyId),
           fetchAdminSubmissions(societyId, statusFilter),
           fetchBankStatements(societyId),
           fetchBankTransactions(societyId),
           fetchAdminFlatsSummary(societyId),
+          fetchAdminInvoices(societyId, { pageSize: 100 }),
           fetchAdminLedger(societyId),
           fetchAdminDecisions(societyId),
           fetchAdminAuditLogs(societyId),
@@ -208,6 +266,7 @@ export default function PearlSocietyHome() {
         setBankImports(imports.items);
         setBankTransactions(bankTxs.items);
         setFlatsSummary(flats);
+        setAdminInvoices(invs.items);
         setAdminLedger(ledger.items);
         setDecisions(decs.items);
         setAuditLogs(audits.items);
@@ -272,11 +331,180 @@ export default function PearlSocietyHome() {
     }
   };
 
+  const handlePreviewBill = async () => {
+    if (!activeMembership) return;
+    setBillError(null);
+    setBillFeedback(null);
+    const amt = Number(billAmount);
+    if (!billTitle.trim() || !Number.isFinite(amt) || amt <= 0) {
+      setBillError('Enter a bill title and positive amount.');
+      return;
+    }
+    try {
+      const prev = await previewBill(activeMembership.society_id, {
+        title: billTitle.trim(),
+        category: billCategory,
+        amount: amt,
+        due_date: billDueDate,
+        applicability: billApplicability,
+        flat_id: billApplicability === 'single_flat' && billFlatId !== '' ? Number(billFlatId) : undefined,
+      });
+      setBillPreview({ affected_flats_count: prev.affected_flats_count, total_amount: prev.total_amount });
+    } catch (err) {
+      setBillError(err instanceof ApiError ? err.message : 'Failed to preview bill');
+    }
+  };
+
+  const handleCreateBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMembership) return;
+    setBillError(null);
+    setBillFeedback(null);
+    const amt = Number(billAmount);
+    if (!billTitle.trim() || !Number.isFinite(amt) || amt <= 0) {
+      setBillError('Enter a bill title and positive amount.');
+      return;
+    }
+    try {
+      const res = await createBill(activeMembership.society_id, {
+        title: billTitle.trim(),
+        category: billCategory,
+        description: billDesc.trim() || undefined,
+        amount: amt,
+        due_date: billDueDate,
+        applicability: billApplicability,
+        flat_id: billApplicability === 'single_flat' && billFlatId !== '' ? Number(billFlatId) : undefined,
+        idempotency_key: billIdemKey,
+      });
+      setBillFeedback(`Created bill "${res.title}" (${res.billing_period}) for ${res.flats_billed_count} flat(s), total ₹${Number(res.total_amount).toLocaleString('en-IN')}.`);
+      setBillTitle('');
+      setBillDesc('');
+      setBillAmount('');
+      setBillPreview(null);
+      setBillIdemKey(`bill-${Date.now()}`);
+      await loadWorkspaceData();
+    } catch (err) {
+      setBillError(err instanceof ApiError ? err.message : 'Failed to create bill');
+    }
+  };
+
+  const handleManualSettle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMembership || !settlingInvoice) return;
+    setSettleError(null);
+    const amt = Number(settleAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setSettleError('Settlement amount must be positive.');
+      return;
+    }
+    if (!settleRef.trim() || !settleReason.trim()) {
+      setSettleError('Reference number and reason are required.');
+      return;
+    }
+    setSettling(true);
+    try {
+      await manualSettleInvoice(activeMembership.society_id, settlingInvoice.id, {
+        amount: amt,
+        payment_method: settleMethod,
+        reference_number: settleRef.trim(),
+        reason: settleReason.trim(),
+        idempotency_key: `settle-${settlingInvoice.id}-${amt}-${settleRef.trim()}`,
+      });
+      setSettlingInvoice(null);
+      setSettleAmount('');
+      setSettleRef('');
+      setSettleReason('');
+      await loadWorkspaceData();
+    } catch (err) {
+      setSettleError(err instanceof ApiError ? err.message : 'Manual settlement failed');
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const handleOpenReminder = async (flatId: number, customMsg = '') => {
+    if (!activeMembership) return;
+    setReminderError(null);
+    setReminderFeedback(null);
+    const openInvIds = adminInvoices
+      .filter((inv) => inv.flat_id === flatId && Number(inv.balance_amount) > 0 && inv.status !== 'cancelled')
+      .map((inv) => inv.id);
+    if (openInvIds.length === 0) {
+      setReminderError('Selected flat has no unpaid invoices.');
+      setReminderFlatId(flatId);
+      setReminderInvoiceIds([]);
+      setReminderPreviewData(null);
+      return;
+    }
+    setReminderFlatId(flatId);
+    setReminderInvoiceIds(openInvIds);
+    try {
+      const prev = await previewReminder(activeMembership.society_id, {
+        flat_id: flatId,
+        invoice_ids: openInvIds,
+        message: customMsg.trim() || undefined,
+      });
+      setReminderPreviewData(prev);
+    } catch (err) {
+      setReminderError(err instanceof ApiError ? err.message : 'Unable to load reminder preview');
+      setReminderPreviewData(null);
+    }
+  };
+
+  const handleSendReminder = async () => {
+    if (!activeMembership || !reminderFlatId || reminderInvoiceIds.length === 0) return;
+    setSendingReminder(true);
+    setReminderError(null);
+    try {
+      const res = await sendReminder(activeMembership.society_id, {
+        flat_id: reminderFlatId,
+        invoice_ids: reminderInvoiceIds,
+        message: reminderCustomMsg.trim() || undefined,
+      });
+      setReminderFeedback(`Reminder sent to Flat ${res.unit_number} for ${res.invoice_count} invoice(s).`);
+      setReminderFlatId(null);
+      setReminderPreviewData(null);
+      setReminderCustomMsg('');
+      await loadWorkspaceData();
+    } catch (err) {
+      setReminderError(err instanceof ApiError ? err.message : 'Failed to send reminder');
+    } finally {
+      setSendingReminder(false);
+    }
+  };
+
   if (booting) {
     return <PearlLoadingScreen />;
   }
 
   if (!user) {
+    if (inviteToken) {
+      return (
+        <SocietyRegistrationScreen
+          inviteToken={inviteToken}
+          onExit={() => {
+            setInviteToken(null);
+            if (typeof window !== 'undefined') {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }}
+          onAuthenticated={async (session, registeredSocietyId) => {
+            setInviteToken(null);
+            if (typeof window !== 'undefined') {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+            setSessionExpiredMsg(null);
+            setUser(session.user);
+            const matchingAdmin = session.user.memberships.find(
+              (m) => m.society_id === registeredSocietyId && m.status === 'active'
+            );
+            if (matchingAdmin) setSelectedMembershipId(matchingAdmin.membership_id);
+            const notifPage = await fetchNotifications().catch(() => ({ items: [] as NotificationRecord[] }));
+            setNotifications(notifPage.items);
+          }}
+        />
+      );
+    }
     return (
       <AuthScreen
         sessionExpiredMessage={sessionExpiredMsg}
@@ -563,19 +791,33 @@ export default function PearlSocietyHome() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {residentDashboard?.invoices.map((inv) => (
-                            <tr key={inv.id}>
-                              <td className="py-3 font-bold">{inv.unit_number}</td>
-                              <td className="py-3">{inv.billing_period}</td>
-                              <td className="py-3">{inv.due_date}</td>
-                              <td className="py-3">₹{Number(inv.total_amount).toLocaleString('en-IN')}</td>
-                              <td className="py-3 text-emerald-700 font-semibold">₹{Number(inv.paid_amount).toLocaleString('en-IN')}</td>
-                              <td className="py-3 font-bold">₹{Number(inv.balance_amount).toLocaleString('en-IN')}</td>
-                              <td className="py-3">
-                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">{inv.status}</span>
-                              </td>
-                            </tr>
-                          ))}
+                          {residentDashboard?.invoices.map((inv) => {
+                            const isNoCharge =
+                              inv.display_status === 'no_charge' ||
+                              (Number(inv.total_amount) === 0 && Number(inv.balance_amount) === 0 && inv.status !== 'cancelled');
+                            return (
+                              <tr key={inv.id}>
+                                <td className="py-3 font-bold">{inv.unit_number}</td>
+                                <td className="py-3">
+                                  <div className="font-medium text-slate-900">{inv.title || inv.billing_period}</div>
+                                  {inv.category && inv.category !== 'maintenance' && (
+                                    <span className="text-[10px] uppercase text-indigo-600 font-semibold">{inv.category}</span>
+                                  )}
+                                </td>
+                                <td className="py-3">{inv.due_date}</td>
+                                <td className="py-3">₹{Number(inv.total_amount).toLocaleString('en-IN')}</td>
+                                <td className="py-3 text-emerald-700 font-semibold">₹{Number(inv.paid_amount).toLocaleString('en-IN')}</td>
+                                <td className="py-3 font-bold">₹{Number(inv.balance_amount).toLocaleString('en-IN')}</td>
+                                <td className="py-3">
+                                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                    isNoCharge ? 'bg-slate-100 text-slate-600' : 'bg-slate-100 text-slate-800'
+                                  }`}>
+                                    {isNoCharge ? 'No charge' : inv.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -977,8 +1219,106 @@ export default function PearlSocietyHome() {
                   </form>
                 )}
 
+                {activeMembership.role === 'admin' && (
+                  <form onSubmit={handleCreateBill} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+                    <h3 className="text-sm font-bold text-slate-900">Create Separate Bill (Water, Repairs, Parking, etc.)</h3>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        required
+                        value={billTitle}
+                        onChange={(e) => setBillTitle(e.target.value)}
+                        placeholder="Bill Title (e.g. Lift Repair)"
+                        className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                      <select
+                        value={billCategory}
+                        onChange={(e) => setBillCategory(e.target.value)}
+                        className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      >
+                        <option value="water">Water</option>
+                        <option value="repairs">Repairs</option>
+                        <option value="parking">Parking</option>
+                        <option value="other">Other</option>
+                      </select>
+                      <input
+                        type="number"
+                        required
+                        min="0.01"
+                        step="0.01"
+                        value={billAmount}
+                        onChange={(e) => setBillAmount(e.target.value)}
+                        placeholder="Amount per flat (₹)"
+                        className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                      <input
+                        type="date"
+                        required
+                        value={billDueDate}
+                        onChange={(e) => setBillDueDate(e.target.value)}
+                        className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                      <select
+                        value={billApplicability}
+                        onChange={(e) => setBillApplicability(e.target.value as 'single_flat' | 'all_active_flats')}
+                        className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      >
+                        <option value="all_active_flats">All active flats</option>
+                        <option value="single_flat">Single flat</option>
+                      </select>
+                      {billApplicability === 'single_flat' ? (
+                        <select
+                          required
+                          value={billFlatId}
+                          onChange={(e) => setBillFlatId(e.target.value ? Number(e.target.value) : '')}
+                          className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        >
+                          <option value="">Select flat...</option>
+                          {flatsSummary.filter((f) => f.active).map((f) => (
+                            <option key={f.flat_id} value={f.flat_id}>{f.unit_number}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={billDesc}
+                          onChange={(e) => setBillDesc(e.target.value)}
+                          placeholder="Optional description"
+                          className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handlePreviewBill}
+                        className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        Preview Affected Flats & Total
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                      >
+                        Create Bill
+                      </button>
+                    </div>
+                    {billPreview && (
+                      <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                        Preview: <strong>{billPreview.affected_flats_count}</strong> flat(s) will be billed, total{' '}
+                        <strong>₹{Number(billPreview.total_amount).toLocaleString('en-IN')}</strong>.
+                      </p>
+                    )}
+                    {billError && <p className="text-xs font-semibold text-rose-600">{billError}</p>}
+                    {billFeedback && <p className="text-xs font-semibold text-emerald-700">{billFeedback}</p>}
+                  </form>
+                )}
+
                 <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900">Flat-Wise Dues Summary</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">Flat-Wise Dues Summary</h3>
+                    {reminderFeedback && <span className="text-xs font-semibold text-emerald-700">{reminderFeedback}</span>}
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
@@ -989,6 +1329,7 @@ export default function PearlSocietyHome() {
                           <th className="pb-2">Total Billed</th>
                           <th className="pb-2">Total Paid</th>
                           <th className="pb-2">Outstanding</th>
+                          <th className="pb-2">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1000,8 +1341,103 @@ export default function PearlSocietyHome() {
                             <td className="py-2.5">₹{Number(f.total_billed).toLocaleString('en-IN')}</td>
                             <td className="py-2.5 text-emerald-700 font-semibold">₹{Number(f.total_paid).toLocaleString('en-IN')}</td>
                             <td className="py-2.5 font-bold text-rose-700">₹{Number(f.outstanding).toLocaleString('en-IN')}</td>
+                            <td className="py-2.5 space-x-2">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAdminFlatId(f.flat_id)}
+                                className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Invoices
+                              </button>
+                              {Number(f.outstanding) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReminder(f.flat_id)}
+                                  className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                                >
+                                  Send Reminder
+                                </button>
+                              )}
+                            </td>
                           </tr>
                         ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">Society Invoices & Manual Settlement</h3>
+                    <select
+                      value={selectedAdminFlatId}
+                      onChange={(e) => setSelectedAdminFlatId(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+                    >
+                      <option value="all">All Flats</option>
+                      {flatsSummary.map((f) => (
+                        <option key={f.flat_id} value={f.flat_id}>{f.unit_number}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-400 uppercase">
+                          <th className="pb-2">Flat</th>
+                          <th className="pb-2">Bill / Period</th>
+                          <th className="pb-2">Due Date</th>
+                          <th className="pb-2">Total</th>
+                          <th className="pb-2">Balance</th>
+                          <th className="pb-2">Status</th>
+                          <th className="pb-2">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {adminInvoices
+                          .filter((inv) => selectedAdminFlatId === 'all' || inv.flat_id === selectedAdminFlatId)
+                          .map((inv) => {
+                            const isNoCharge =
+                              inv.display_status === 'no_charge' ||
+                              (Number(inv.total_amount) === 0 && Number(inv.balance_amount) === 0 && inv.status !== 'cancelled');
+                            const canSettle = Number(inv.balance_amount) > 0 && inv.status !== 'cancelled';
+                            return (
+                              <tr key={inv.id}>
+                                <td className="py-2.5 font-bold">{inv.unit_number}</td>
+                                <td className="py-2.5">
+                                  <div className="font-medium">{inv.title || inv.billing_period}</div>
+                                  {inv.category && inv.category !== 'maintenance' && (
+                                    <span className="text-[10px] uppercase text-indigo-600">{inv.category}</span>
+                                  )}
+                                </td>
+                                <td className="py-2.5">{inv.due_date}</td>
+                                <td className="py-2.5">₹{Number(inv.total_amount).toLocaleString('en-IN')}</td>
+                                <td className="py-2.5 font-bold">₹{Number(inv.balance_amount).toLocaleString('en-IN')}</td>
+                                <td className="py-2.5">
+                                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">
+                                    {isNoCharge ? 'No charge' : inv.status}
+                                  </span>
+                                </td>
+                                <td className="py-2.5">
+                                  {canSettle ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSettlingInvoice(inv);
+                                        setSettleAmount(String(inv.balance_amount));
+                                        setSettleError(null);
+                                      }}
+                                      className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                                    >
+                                      Settle Manually
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400">No amount due</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>
@@ -1180,8 +1616,8 @@ export default function PearlSocietyHome() {
         submission={inspectingSubmission}
         unconsumedBankTransactions={unconsumedBankTxs}
         canDecide={!isResident}
-        onApprove={async (subId, bankTxId, notes) => {
-          await approveSubmission(societyId, subId, { bank_transaction_id: bankTxId, notes });
+        onApprove={async (subId, payload) => {
+          await approveSubmission(societyId, subId, payload);
           await loadWorkspaceData();
         }}
         onReject={async (subId, reason) => {
@@ -1190,6 +1626,115 @@ export default function PearlSocietyHome() {
         }}
         onClose={() => setInspectingSubmission(null)}
       />
+
+      {settlingInvoice && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <form onSubmit={handleManualSettle} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-slate-200 space-y-3 text-xs">
+            <h3 className="text-sm font-bold text-slate-900">
+              Manual Invoice Settlement — Flat {settlingInvoice.unit_number}
+            </h3>
+            <p className="text-slate-500">
+              Invoice: {settlingInvoice.title || settlingInvoice.billing_period} • Remaining Balance: ₹{Number(settlingInvoice.balance_amount).toLocaleString('en-IN')}
+            </p>
+            {settleError && <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-rose-700">{settleError}</div>}
+            <input
+              type="number"
+              required
+              min="0.01"
+              max={settlingInvoice.balance_amount}
+              step="0.01"
+              value={settleAmount}
+              onChange={(e) => setSettleAmount(e.target.value)}
+              placeholder="Amount"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <select
+              value={settleMethod}
+              onChange={(e) => setSettleMethod(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            >
+              <option value="cash">Cash</option>
+              <option value="cheque">Cheque</option>
+              <option value="upi_direct">UPI Direct</option>
+              <option value="bank_transfer">Bank Transfer</option>
+              <option value="adjustment">Adjustment</option>
+            </select>
+            <input
+              type="text"
+              required
+              value={settleRef}
+              onChange={(e) => setSettleRef(e.target.value)}
+              placeholder="Receipt / Cheque / Reference Number"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <input
+              type="text"
+              required
+              value={settleReason}
+              onChange={(e) => setSettleReason(e.target.value)}
+              placeholder="Reason / Audit Note"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setSettlingInvoice(null)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold">
+                Cancel
+              </button>
+              <button type="submit" disabled={settling} className="rounded-lg bg-emerald-600 px-4 py-1.5 font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
+                {settling ? 'Recording...' : 'Confirm Settlement'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {reminderFlatId !== null && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl border border-slate-200 space-y-3 text-xs">
+            <h3 className="text-sm font-bold text-slate-900">Send Payment Reminder</h3>
+            {reminderError && <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-rose-700">{reminderError}</div>}
+            {reminderPreviewData && (
+              <>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-1">
+                  <div><strong>Resident:</strong> {reminderPreviewData.resident_name} ({reminderPreviewData.recipient_masked_email || 'No verified email'})</div>
+                  <div><strong>Flat:</strong> {reminderPreviewData.unit_number} • <strong>Total Due:</strong> ₹{Number(reminderPreviewData.total_balance).toLocaleString('en-IN')}</div>
+                  {!reminderPreviewData.email_provider_configured && (
+                    <div className="text-rose-700 font-semibold">Email provider is not configured on the server; sending will fail until configured.</div>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  value={reminderCustomMsg}
+                  onChange={(e) => setReminderCustomMsg(e.target.value)}
+                  placeholder="Optional custom note..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+                <pre className="whitespace-pre-wrap rounded-lg bg-slate-900 text-slate-100 p-3 text-[11px] max-h-40 overflow-y-auto">
+                  {reminderPreviewData.message_preview}
+                </pre>
+              </>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => { setReminderFlatId(null); setReminderPreviewData(null); setReminderError(null); }}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold"
+              >
+                Close
+              </button>
+              {reminderPreviewData && (
+                <button
+                  type="button"
+                  disabled={sendingReminder || !reminderPreviewData.resident_has_email}
+                  onClick={handleSendReminder}
+                  className="rounded-lg bg-amber-600 px-4 py-1.5 font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                >
+                  {sendingReminder ? 'Sending...' : 'Confirm & Send Reminder'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

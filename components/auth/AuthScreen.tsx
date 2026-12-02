@@ -20,11 +20,11 @@ import {
   ApiError,
   AuthSessionResponse,
   PublicBuildingOption,
-  PublicFlatOption,
   SocietySummary,
+  adminForgotPassword,
   adminLogin,
+  adminResetPassword,
   listPublicBuildings,
-  listPublicFlats,
   listPublicSocieties,
   requestOtp,
   residentSignup,
@@ -51,11 +51,14 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
   const [selectedSocietyId, setSelectedSocietyId] = useState<number | ''>('');
   const [buildings, setBuildings] = useState<PublicBuildingOption[]>([]);
   const [selectedBuildingId, setSelectedBuildingId] = useState<number | ''>('');
-  const [flats, setFlats] = useState<PublicFlatOption[]>([]);
-  const [selectedFlatId, setSelectedFlatId] = useState<number | ''>('');
+  const [flatUnitNumber, setFlatUnitNumber] = useState('');
   const [loadingDirectory, setLoadingDirectory] = useState(false);
 
   const [password, setPassword] = useState('');
+  const [adminResetMode, setAdminResetMode] = useState<'none' | 'request' | 'confirm'>('none');
+  const [resetOtp, setResetOtp] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,9 +89,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
   useEffect(() => {
     if (!selectedSocietyId) {
       setBuildings([]);
-      setFlats([]);
       setSelectedBuildingId('');
-      setSelectedFlatId('');
       return;
     }
     const sid = Number(selectedSocietyId);
@@ -104,22 +105,6 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
     })();
   }, [selectedSocietyId]);
 
-  useEffect(() => {
-    if (!selectedSocietyId) return;
-    const sid = Number(selectedSocietyId);
-    const bid = selectedBuildingId === '' ? undefined : Number(selectedBuildingId);
-    (async () => {
-      try {
-        const flatList = await listPublicFlats(sid, bid);
-        setFlats(flatList);
-        setSelectedFlatId(flatList.length > 0 ? flatList[0].id : '');
-      } catch {
-        setFlats([]);
-        setSelectedFlatId('');
-      }
-    })();
-  }, [selectedSocietyId, selectedBuildingId]);
-
   const currentPurpose: 'login' | 'signup_verification' | 'admin_login' =
     roleChoice === 'admin'
       ? 'admin_login'
@@ -133,6 +118,10 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
     setStep('form');
     setOtp('');
     setPassword('');
+    setAdminResetMode('none');
+    setResetOtp('');
+    setResetNewPassword('');
+    setResetConfirmPassword('');
     setError(null);
     setInfo(null);
   };
@@ -149,6 +138,43 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
           setLoading(false);
           return;
         }
+        if (adminResetMode === 'request') {
+          const res = await adminForgotPassword({
+            society_id: Number(selectedSocietyId),
+            email: email.trim(),
+          });
+          setInfo(res.message);
+          setCooldown(res.resend_cooldown_seconds || 60);
+          setAdminResetMode('confirm');
+          setLoading(false);
+          return;
+        }
+        if (adminResetMode === 'confirm') {
+          if (resetNewPassword.length < 12) {
+            setError('New password must be at least 12 characters.');
+            setLoading(false);
+            return;
+          }
+          if (resetNewPassword !== resetConfirmPassword) {
+            setError('Passwords do not match.');
+            setLoading(false);
+            return;
+          }
+          const res = await adminResetPassword({
+            society_id: Number(selectedSocietyId),
+            email: email.trim(),
+            otp: resetOtp.trim(),
+            new_password: resetNewPassword,
+          });
+          setResetOtp('');
+          setResetNewPassword('');
+          setResetConfirmPassword('');
+          setPassword('');
+          setAdminResetMode('none');
+          setInfo(res.message);
+          setLoading(false);
+          return;
+        }
         const res = await adminLogin({
           society_id: Number(selectedSocietyId),
           email: email.trim(),
@@ -159,8 +185,8 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
         setCooldown(res.resend_cooldown_seconds || 60);
         setStep('otp');
       } else if (residentMode === 'signup') {
-        if (!selectedSocietyId || !selectedFlatId) {
-          setError('Please select your society and flat unit from the directory.');
+        if (!selectedSocietyId || !flatUnitNumber.trim()) {
+          setError('Please select your society and enter your flat number.');
           setLoading(false);
           return;
         }
@@ -170,7 +196,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
           phone: phone.trim() || undefined,
           society_id: Number(selectedSocietyId),
           building_id: selectedBuildingId === '' ? undefined : Number(selectedBuildingId),
-          flat_id: Number(selectedFlatId),
+          flat_unit_number: flatUnitNumber.trim(),
         });
         setInfo(res.message);
         setCooldown(res.resend_cooldown_seconds || 60);
@@ -382,7 +408,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                 {roleChoice === 'admin' && (
                   <>
                     <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-2.5 text-[11px] text-indigo-950">
-                      Admin and treasurer accounts are provisioned by an authorized operator. Password + email OTP verification are required.
+                      Admin and treasurer accounts are provisioned by an authorized operator. Password + email OTP verification are required. New societies register only with an operator-issued invitation link.
                     </div>
                     <div>
                       <label htmlFor="admin-society" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -444,11 +470,25 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                   </div>
                 </div>
 
-                {roleChoice === 'admin' && (
+                {roleChoice === 'admin' && adminResetMode === 'none' && (
                   <div>
-                    <label htmlFor="admin-password" className="block text-xs font-semibold text-slate-700 mb-1">
-                      Password
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="admin-password" className="block text-xs font-semibold text-slate-700">
+                        Password
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdminResetMode('request');
+                          setPassword('');
+                          setError(null);
+                          setInfo(null);
+                        }}
+                        className="text-xs font-semibold text-indigo-600 hover:underline"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
                     <div className="relative">
                       <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
                       <input
@@ -462,6 +502,73 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                       />
                     </div>
                   </div>
+                )}
+
+                {roleChoice === 'admin' && adminResetMode === 'confirm' && (
+                  <div className="space-y-3">
+                    <div>
+                      <label htmlFor="reset-otp" className="block text-xs font-semibold text-slate-700 mb-1">
+                        6-Digit Reset Code
+                      </label>
+                      <input
+                        id="reset-otp"
+                        type="text"
+                        required
+                        inputMode="numeric"
+                        pattern="\d{6}"
+                        maxLength={6}
+                        value={resetOtp}
+                        onChange={(e) => setResetOtp(e.target.value)}
+                        placeholder="123456"
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono tracking-widest focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="reset-new-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                        New Password (min 12 chars)
+                      </label>
+                      <input
+                        id="reset-new-password"
+                        type="password"
+                        required
+                        minLength={12}
+                        value={resetNewPassword}
+                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="reset-confirm-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                        Confirm New Password
+                      </label>
+                      <input
+                        id="reset-confirm-password"
+                        type="password"
+                        required
+                        minLength={12}
+                        value={resetConfirmPassword}
+                        onChange={(e) => setResetConfirmPassword(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {roleChoice === 'admin' && adminResetMode !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminResetMode('none');
+                      setResetOtp('');
+                      setResetNewPassword('');
+                      setResetConfirmPassword('');
+                      setError(null);
+                      setInfo(null);
+                    }}
+                    className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  >
+                    ← Back to Admin Sign In
+                  </button>
                 )}
 
                 {roleChoice === 'resident' && residentMode === 'signup' && (
@@ -519,23 +626,21 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
 
                     <div>
                       <label htmlFor="res-flat" className="block text-xs font-semibold text-slate-700 mb-1">
-                        Flat Number
+                        Flat / Unit Number
                       </label>
-                      <select
+                      <input
                         id="res-flat"
+                        type="text"
                         required
-                        disabled={flats.length === 0}
-                        value={selectedFlatId}
-                        onChange={(e) => setSelectedFlatId(e.target.value ? Number(e.target.value) : '')}
+                        maxLength={40}
+                        value={flatUnitNumber}
+                        onChange={(e) => setFlatUnitNumber(e.target.value)}
+                        placeholder="e.g. A-101"
                         className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
-                      >
-                        {flats.length === 0 && <option value="">No active flats available</option>}
-                        {flats.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.building_name ? `${f.building_name} — ${f.unit_number}` : f.unit_number}
-                          </option>
-                        ))}
-                      </select>
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Enter your exact flat number registered with the society.
+                      </p>
                     </div>
                   </>
                 )}
@@ -552,7 +657,11 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                   {loading && <RefreshCw className="h-4 w-4 animate-spin" />}
                   <span>
                     {roleChoice === 'admin'
-                      ? 'Verify Password & Send Admin OTP'
+                      ? adminResetMode === 'request'
+                        ? 'Send Password Reset Code'
+                        : adminResetMode === 'confirm'
+                        ? 'Reset Password'
+                        : 'Verify Password & Send Admin OTP'
                       : residentMode === 'signup'
                       ? 'Submit & Send Verification OTP'
                       : 'Send Login OTP'}

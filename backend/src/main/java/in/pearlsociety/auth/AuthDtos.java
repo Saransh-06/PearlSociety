@@ -51,4 +51,14 @@ public final class AuthDtos {
             @NotNull Long society_id,
             @NotBlank @Size(min = 1, max = 255) String current_password,
             @NotBlank @Size(min = 12, max = 255) String new_password) {}
+
+    public record AdminForgotPasswordRequest(
+            @NotNull Long society_id,
+            @NotBlank @Email @Size(max = 255) String email) {}
+
+    public record AdminResetPasswordRequest(
+            @NotNull Long society_id,
+            @NotBlank @Email @Size(max = 255) String email,
+            @NotBlank @Pattern(regexp = "\\d{6}") String otp,
+            @NotBlank @Size(min = 12, max = 255) String new_password) {}
 }

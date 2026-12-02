@@ -1,7 +1,9 @@
 package in.pearlsociety.auth;
 
 import in.pearlsociety.auth.AuthDtos.AdminChangePasswordRequest;
+import in.pearlsociety.auth.AuthDtos.AdminForgotPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.AdminLoginRequest;
+import in.pearlsociety.auth.AuthDtos.AdminResetPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.OtpRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentSignupRequest;
 import in.pearlsociety.auth.AuthDtos.SignupRequest;
@@ -70,6 +72,24 @@ public class AuthController {
         long userId = ((Number) auth.getPrincipal()).longValue();
         authService.changeAdminPassword(userId, body, requestId(request), request.getRemoteAddr());
         return ApiResponse.ok(Map.of("message", "Password updated successfully"), requestId(request));
+    }
+
+    @PostMapping("/admin/forgot-password")
+    public ResponseEntity<ApiResponse<?>> adminForgotPassword(@Valid @RequestBody AdminForgotPasswordRequest body,
+                                                              HttpServletRequest request) {
+        authService.requestAdminPasswordReset(body, request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.ok(Map.of(
+                "message", "If an eligible admin account exists for this society, a password reset code has been sent.",
+                "expires_in_seconds", 300,
+                "resend_cooldown_seconds", 60), requestId(request)));
+    }
+
+    @PostMapping("/admin/reset-password")
+    public ApiResponse<?> adminResetPassword(@Valid @RequestBody AdminResetPasswordRequest body,
+                                             HttpServletRequest request) {
+        authService.resetAdminPassword(body, requestId(request), request.getRemoteAddr());
+        return ApiResponse.ok(Map.of(
+                "message", "Password has been reset. Please sign in with your new password."), requestId(request));
     }
 
     @PostMapping("/otp/request")

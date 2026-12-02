@@ -46,6 +46,7 @@ public class OtpMailer implements EmailSender {
         String label = switch (purpose) {
             case "login" -> "sign-in";
             case "admin_login" -> "admin sign-in";
+            case "password_reset" -> "admin password reset";
             default -> "email verification";
         };
         String text = "Your Pearl Society " + label

@@ -115,12 +115,16 @@ export interface InvoiceRecord {
   flat_id: number;
   unit_number: string;
   billing_period: string;
+  category?: string;
+  title?: string | null;
+  bill_batch_id?: number | null;
   description?: string;
   due_date: string;
   total_amount: number;
   paid_amount: number;
   balance_amount: number;
   status: 'unpaid' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled';
+  display_status?: string;
   created_at: string;
 }
 
@@ -431,7 +435,8 @@ export function residentSignup(payload: {
   phone?: string;
   society_id: number;
   building_id?: number;
-  flat_id: number;
+  flat_id?: number;
+  flat_unit_number?: string;
 }) {
   return apiRequest<{ message: string; expires_in_seconds: number; resend_cooldown_seconds: number }>(
     '/auth/resident/signup',
@@ -460,6 +465,27 @@ export function changeAdminPassword(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function adminForgotPassword(payload: { society_id: number; email: string }) {
+  return apiRequest<{ message: string; expires_in_seconds: number; resend_cooldown_seconds: number }>(
+    '/auth/admin/forgot-password',
+    { method: 'POST', body: JSON.stringify(payload) },
+    { auth: false }
+  );
+}
+
+export function adminResetPassword(payload: {
+  society_id: number;
+  email: string;
+  otp: string;
+  new_password: string;
+}) {
+  return apiRequest<{ message: string }>(
+    '/auth/admin/reset-password',
+    { method: 'POST', body: JSON.stringify(payload) },
+    { auth: false }
+  );
 }
 
 export function requestOtp(payload: { email: string; purpose: 'signup_verification' | 'login' | 'admin_login' }) {
@@ -522,7 +548,10 @@ export function listSocietyFlats(societyId: number): Promise<SocietyFlatOption[]
   return apiRequest<SocietyFlatOption[]>(`/societies/${societyId}/flats`);
 }
 
-export function requestJoinSociety(societyId: number, payload: { flat_unit_number: string; message?: string }) {
+export function requestJoinSociety(
+  societyId: number,
+  payload: { flat_unit_number: string; message?: string; building_id?: number }
+) {
   return apiRequest<{ membership_id: number; society_id: number; status: string }>(
     `/societies/${societyId}/join-requests`,
     { method: 'POST', body: JSON.stringify(payload) }
@@ -630,7 +659,13 @@ export function fetchAdminSubmissions(
 export function approveSubmission(
   societyId: number,
   submissionId: number,
-  payload: { bank_transaction_id?: number; notes?: string }
+  payload: {
+    bank_transaction_id?: number;
+    notes?: string;
+    verified_utr?: string;
+    verified_amount?: number;
+    verified_date?: string;
+  }
 ) {
   return apiRequest(`/admin/societies/${societyId}/submissions/${submissionId}/approve`, {
     method: 'POST',
@@ -703,6 +738,137 @@ export function fetchAdminAuditLogs(societyId: number, page = 1, pageSize = 20):
   );
 }
 
+export function fetchAdminInvoices(
+  societyId: number,
+  opts: { billingPeriod?: string; status?: string; flatId?: number; page?: number; pageSize?: number } = {}
+): Promise<PaginatedResult<InvoiceRecord>> {
+  const params = new URLSearchParams({
+    page: String(opts.page ?? 1),
+    page_size: String(opts.pageSize ?? 50),
+  });
+  if (opts.billingPeriod) params.set('billing_period', opts.billingPeriod);
+  if (opts.status) params.set('status', opts.status);
+  if (opts.flatId !== undefined) params.set('flat_id', String(opts.flatId));
+  return apiRequest<PaginatedResult<InvoiceRecord>>(
+    `/admin/societies/${societyId}/invoices?${params.toString()}`
+  );
+}
+
+export function manualSettleInvoice(
+  societyId: number,
+  invoiceId: number,
+  payload: {
+    amount: number;
+    payment_method: string;
+    reference_number: string;
+    reason: string;
+    idempotency_key?: string;
+  }
+) {
+  return apiRequest(`/admin/societies/${societyId}/invoices/${invoiceId}/settle`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function previewBill(
+  societyId: number,
+  payload: {
+    title: string;
+    category: string;
+    amount: number;
+    due_date: string;
+    applicability: 'single_flat' | 'all_active_flats';
+    flat_id?: number;
+  }
+) {
+  return apiRequest<{
+    title: string;
+    category: string;
+    amount_per_flat: number;
+    due_date: string;
+    applicability: string;
+    affected_flats_count: number;
+    total_amount: number;
+    flats: Array<{ flat_id: number; unit_number: string; building_name?: string }>;
+  }>(`/admin/societies/${societyId}/bills/preview`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createBill(
+  societyId: number,
+  payload: {
+    title: string;
+    category: string;
+    description?: string;
+    amount: number;
+    due_date: string;
+    applicability: 'single_flat' | 'all_active_flats';
+    flat_id?: number;
+    idempotency_key: string;
+  }
+) {
+  return apiRequest<{
+    bill_batch_id: number;
+    billing_period: string;
+    title: string;
+    category: string;
+    amount_per_flat: number;
+    total_amount: number;
+    flats_billed_count: number;
+  }>(`/admin/societies/${societyId}/bills`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function previewReminder(
+  societyId: number,
+  payload: { flat_id: number; invoice_ids: number[]; message?: string }
+) {
+  return apiRequest<{
+    flat_id: number;
+    unit_number: string;
+    society_name: string;
+    resident_name: string;
+    resident_has_email: boolean;
+    recipient_masked_email: string | null;
+    invoices: Array<{
+      id: number;
+      billing_period: string;
+      title?: string | null;
+      category?: string;
+      due_date: string;
+      balance_amount: number;
+    }>;
+    total_balance: number;
+    message_preview: string;
+    email_provider_configured: boolean;
+  }>(`/admin/societies/${societyId}/reminders/preview`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendReminder(
+  societyId: number,
+  payload: { flat_id: number; invoice_ids: number[]; message?: string }
+) {
+  return apiRequest<{
+    reminder_id: number;
+    status: string;
+    flat_id: number;
+    unit_number: string;
+    invoice_count: number;
+    total_balance: number;
+  }>(`/admin/societies/${societyId}/reminders`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchAdminJoinRequests(societyId: number): Promise<JoinRequestItem[]> {
   return apiRequest<JoinRequestItem[]>(`/admin/societies/${societyId}/join-requests`);
 }
@@ -747,4 +913,44 @@ export function markNotificationRead(notificationId: number) {
 
 export function markAllNotificationsRead() {
   return apiRequest('/notifications/read-all', { method: 'POST' });
+}
+
+// --- Invitation-Gated Society Registration ---
+
+export function validateSocietyInvitation(token: string) {
+  return apiRequest<{ valid: boolean; expires_at: string; society_name_hint?: string | null }>(
+    `/public/society-registration/validate?token=${encodeURIComponent(token)}`,
+    {},
+    { auth: false }
+  );
+}
+
+export function registerSocietyWithInvitation(payload: {
+  token: string;
+  society_name: string;
+  society_slug: string;
+  registration_number?: string;
+  address?: string;
+  upi_id?: string;
+  buildings: Array<{
+    name: string;
+    flats: Array<{ unit_number: string; monthly_maintenance: number }>;
+  }>;
+  admin_name: string;
+  admin_email: string;
+  admin_password: string;
+}) {
+  return apiRequest<{
+    society_id: number;
+    society_slug: string;
+    admin_user_id: number;
+    buildings_count: number;
+    flats_count: number;
+    email_verification_required: boolean;
+    verification_otp_sent: boolean;
+  }>(
+    '/public/society-registration/register',
+    { method: 'POST', body: JSON.stringify(payload) },
+    { auth: false }
+  );
 }
