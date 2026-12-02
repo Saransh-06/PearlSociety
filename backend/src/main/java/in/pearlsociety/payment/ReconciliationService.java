@@ -141,12 +141,16 @@ public class ReconciliationService {
                 SELECT id, amount, transaction_date, is_consumed
                 FROM bank_transactions
                 WHERE society_id = ? AND normalized_utr = ?
-                LIMIT 1
+                LIMIT 2
                 """, societyId, normalizedUtr);
 
         if (bankRows.isEmpty()) {
             return new EvaluationResult("pending_review", "UTR_NOT_FOUND",
                     "UTR " + normalizedUtr + " not found in imported bank transactions", null);
+        }
+        if (bankRows.size() > 1) {
+            return new EvaluationResult("pending_review", "MULTIPLE_BANK_MATCHES",
+                    "Multiple bank transactions match UTR " + normalizedUtr + "; manual review required", null);
         }
 
         Map<String, Object> bankTx = bankRows.getFirst();

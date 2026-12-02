@@ -20,7 +20,13 @@ public final class AuthDtos {
             @Size(max = 32) String phone,
             @NotNull Long society_id,
             Long building_id,
-            @NotNull Long flat_id) {}
+            Long flat_id,
+            @Size(max = 40) String flat_unit_number) {
+        public ResidentSignupRequest(String full_name, String email, String phone,
+                                     Long society_id, Long building_id, Long flat_id) {
+            this(full_name, email, phone, society_id, building_id, flat_id, null);
+        }
+    }
 
     public record OtpRequest(
             @NotBlank @Email @Size(max = 255) String email,

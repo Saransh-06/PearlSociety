@@ -112,12 +112,16 @@ pearl:
       secret-access-key: ${R2_SECRET_ACCESS_KEY:}
       region: ${R2_REGION:auto}
   ai:
+    gemini-extraction-enabled: ${GEMINI_EXTRACTION_ENABLED:false}
     gemini-api-key: ${GEMINI_API_KEY:}
     gemini-model: ${GEMINI_MODEL:gemini-1.5-flash}
     gemini-endpoint: ${GEMINI_ENDPOINT:https://generativelanguage.googleapis.com/v1beta}
     gemini-timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:25}
     gemini-max-retries: ${GEMINI_MAX_RETRIES:2}
     gemini-rate-limit-per-minute: ${GEMINI_RATE_LIMIT_PER_MINUTE:30}
+  platform:
+    operator-token: ${PLATFORM_OPERATOR_TOKEN:}
+    invitation-pepper: ${INVITATION_TOKEN_PEPPER:}
 
 # Logging
 logging:

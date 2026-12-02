@@ -248,6 +248,7 @@ class AuthServiceTest {
     void residentSignup_newEmail_insertsPendingSignupAndSendsOtp() {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         when(jdbc.queryForObject(contains("FROM societies WHERE id = ?"), eq(Integer.class), eq(1L))).thenReturn(1);
+        when(jdbc.queryForObject(contains("FROM buildings WHERE id = ?"), eq(Integer.class), eq(2L), eq(1L))).thenReturn(1);
         when(jdbc.queryForList(contains("SELECT id, building_id FROM flats"), eq(4L), eq(1L)))
                 .thenReturn(List.of(Map.of("id", 4L, "building_id", 2L)));
         when(jdbc.queryForMap(contains("FROM email_otp_limits"), eq("alice@example.com"), eq("signup_verification")))
@@ -268,6 +269,7 @@ class AuthServiceTest {
     void residentSignup_existingUser_returnsSilentlyWithoutOtp() {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         when(jdbc.queryForObject(contains("FROM societies WHERE id = ?"), eq(Integer.class), eq(1L))).thenReturn(1);
+        when(jdbc.queryForObject(contains("FROM buildings WHERE id = ?"), eq(Integer.class), eq(2L), eq(1L))).thenReturn(1);
         when(jdbc.queryForList(contains("SELECT id, building_id FROM flats"), eq(4L), eq(1L)))
                 .thenReturn(List.of(Map.of("id", 4L, "building_id", 2L)));
         when(jdbc.queryForMap(contains("FROM email_otp_limits"), eq("alice@example.com"), eq("signup_verification")))

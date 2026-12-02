@@ -92,14 +92,46 @@ public class AuthService {
             throw new AuthException(HttpStatus.NOT_FOUND, "SOCIETY_NOT_FOUND", "Selected society was not found");
         }
 
-        List<Map<String, Object>> flats = jdbc.queryForList("""
-                SELECT id, building_id FROM flats
-                WHERE id = ? AND society_id = ? AND active = TRUE
-                LIMIT 1
-                """, request.flat_id(), request.society_id());
-        if (flats.isEmpty()) {
-            throw new AuthException(HttpStatus.NOT_FOUND, "FLAT_NOT_FOUND", "Selected flat was not found in this society");
+        if (request.building_id() != null) {
+            Integer buildingActive = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM buildings WHERE id = ? AND society_id = ? AND active = TRUE",
+                    Integer.class, request.building_id(), request.society_id());
+            if (buildingActive == null || buildingActive == 0) {
+                throw new AuthException(HttpStatus.NOT_FOUND, "BUILDING_NOT_FOUND", "Selected building was not found in this society");
+            }
         }
+
+        List<Map<String, Object>> flats;
+        String enteredUnit = request.flat_unit_number() != null
+                ? request.flat_unit_number().trim().replaceAll("\\s+", " ")
+                : "";
+        if (!enteredUnit.isEmpty()) {
+            flats = jdbc.queryForList("""
+                    SELECT id, building_id FROM flats
+                    WHERE society_id = ? AND active = TRUE
+                      AND (? IS NULL OR building_id = ?)
+                      AND LOWER(TRIM(unit_number)) = LOWER(?)
+                    LIMIT 2
+                    """, request.society_id(), request.building_id(), request.building_id(), enteredUnit);
+        } else if (request.flat_id() != null) {
+            flats = jdbc.queryForList("""
+                    SELECT id, building_id FROM flats
+                    WHERE id = ? AND society_id = ? AND active = TRUE
+                    LIMIT 1
+                    """, request.flat_id(), request.society_id());
+        } else {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "FLAT_REQUIRED", "Flat number is required");
+        }
+
+        if (flats.isEmpty()) {
+            throw new AuthException(HttpStatus.NOT_FOUND, "FLAT_NOT_FOUND",
+                    "Flat not found in the selected society and building. Please check the flat number or contact your society admin.");
+        }
+        if (flats.size() > 1) {
+            throw new AuthException(HttpStatus.CONFLICT, "AMBIGUOUS_FLAT",
+                    "Multiple flats match that number. Please select your building or contact your society admin.");
+        }
+        long resolvedFlatId = ((Number) flats.getFirst().get("id")).longValue();
         Object flatBuildingObj = flats.getFirst().get("building_id");
         Long flatBuildingId = flatBuildingObj instanceof Number n ? n.longValue() : null;
         if (request.building_id() != null && !request.building_id().equals(flatBuildingId)) {
@@ -125,7 +157,7 @@ public class AuthService {
                     expires_at = ?, consumed_at = NULL, updated_at = ?
                 WHERE normalized_email = ?
                 """,
-                request.email().trim(), fullName, phone, request.society_id(), flatBuildingId, request.flat_id(),
+                request.email().trim(), fullName, phone, request.society_id(), flatBuildingId, resolvedFlatId,
                 timestamp(expires), timestamp(now), email);
         if (updated == 0) {
             jdbc.update("""
@@ -134,7 +166,7 @@ public class AuthService {
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     request.email().trim(), email, fullName, phone, request.society_id(), flatBuildingId,
-                    request.flat_id(), timestamp(expires));
+                    resolvedFlatId, timestamp(expires));
         }
 
         issueRawOtp(null, email, "signup_verification", requestIp, now);
@@ -205,6 +237,11 @@ public class AuthService {
                     SET failed_attempts = ?, last_failed_at = ?, locked_until = ?, updated_at = ?
                     WHERE id = ?
                     """, nextAttempts, timestamp(now), nextLock != null ? timestamp(nextLock) : null, timestamp(now), credId);
+            long failedUserId = ((Number) row.get("user_id")).longValue();
+            auditAdminAuth(request.society_id(), failedUserId,
+                    nextLock != null ? "auth.admin_account_locked" : "auth.admin_login_failed",
+                    nextLock != null ? "Account locked after failed attempts" : "Invalid admin credentials",
+                    requestIp);
             if (nextLock != null) {
                 throw new AuthException(HttpStatus.LOCKED, "ACCOUNT_LOCKED",
                         "Account is temporarily locked due to failed login attempts. Try again later.");
@@ -221,6 +258,7 @@ public class AuthService {
         enforceRequestLimit(email, "admin_login");
         long userId = ((Number) row.get("user_id")).longValue();
         issueRawOtp(userId, email, "admin_login", requestIp, now);
+        auditAdminAuth(request.society_id(), userId, "auth.admin_otp_sent", "Admin password verified and OTP issued", requestIp);
 
         return Map.of(
                 "message", "Verification code sent to your provisioned admin email.",
@@ -693,6 +731,17 @@ public class AuthService {
             throw new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_SESSION", "Refresh session is invalid");
         }
         return new TokenParts(parts[0], parts[1]);
+    }
+
+    private void auditAdminAuth(long societyId, Long actorUserId, String action, String note, String ip) {
+        try {
+            jdbc.update("""
+                    INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, ip_address)
+                    VALUES (?, ?, ?, 'admin_auth', ?, JSON_OBJECT('note', ?), ?)
+                    """, societyId, actorUserId, action, actorUserId != null ? actorUserId : 0L, note, ip);
+        } catch (Exception ignored) {
+            // Never let audit-log write failure mask authentication errors.
+        }
     }
 
     public record SessionResult(long userId, String accessToken, String refreshCookie, String portal, boolean mustChangePassword) {}

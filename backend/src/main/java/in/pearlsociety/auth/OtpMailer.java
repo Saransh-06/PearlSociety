@@ -36,21 +36,37 @@ public class OtpMailer implements EmailSender {
         this.retryDelayMs = Math.max(0L, retryDelayMs);
     }
 
+    @Override
+    public boolean isConfigured() {
+        return from != null && !from.isBlank();
+    }
+
+    @Override
     public void send(String email, String code, String purpose) {
-        if (from == null || from.isBlank()) {
-            throw new IllegalStateException("SMTP_FROM must be configured before sending OTP email");
-        }
-        SimpleMailMessage message = new SimpleMailMessage();
-        message.setFrom(from);
-        message.setTo(email);
-        message.setSubject("Pearl Society verification code");
         String label = switch (purpose) {
             case "login" -> "sign-in";
             case "admin_login" -> "admin sign-in";
             default -> "email verification";
         };
-        message.setText("Your Pearl Society " + label
-                + " code is " + code + ". It expires in 5 minutes. If you did not request it, ignore this email.");
+        String text = "Your Pearl Society " + label
+                + " code is " + code + ". It expires in 5 minutes. If you did not request it, ignore this email.";
+        dispatchEmail(email, "Pearl Society verification code", text, purpose);
+    }
+
+    @Override
+    public void sendTransactionalEmail(String toEmail, String subject, String textBody) {
+        dispatchEmail(toEmail, subject, textBody, "transactional");
+    }
+
+    private void dispatchEmail(String email, String subject, String text, String purpose) {
+        if (!isConfigured()) {
+            throw new IllegalStateException("SMTP_FROM must be configured before sending email");
+        }
+        SimpleMailMessage message = new SimpleMailMessage();
+        message.setFrom(from);
+        message.setTo(email);
+        message.setSubject(subject);
+        message.setText(text);
 
         int attempt = 0;
         while (true) {

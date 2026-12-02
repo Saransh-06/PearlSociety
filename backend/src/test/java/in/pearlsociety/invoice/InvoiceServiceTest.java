@@ -1,8 +1,10 @@
 package in.pearlsociety.invoice;
 
 import in.pearlsociety.auth.AuthException;
+import in.pearlsociety.invoice.InvoiceDtos.CreateBillRequest;
 import in.pearlsociety.invoice.InvoiceDtos.CreateInvoiceRequest;
 import in.pearlsociety.invoice.InvoiceDtos.GenerateInvoicesRequest;
+import in.pearlsociety.invoice.InvoiceDtos.ManualSettleInvoiceRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -87,7 +89,7 @@ class InvoiceServiceTest {
 
         assertEquals(0, result.get("created_count"));
         assertEquals(2, result.get("skipped_existing_count"));
-        verify(jdbc, never()).update(contains("INSERT INTO invoices"), any(), any(), any(), any(), any(), any(), any());
+        verify(jdbc, never()).update(contains("INSERT INTO invoices"), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -110,7 +112,7 @@ class InvoiceServiceTest {
         assertEquals(1, result.get("skipped_existing_count"));
         verify(jdbc, times(1)).update(contains("INSERT INTO invoices"),
                 eq(1L), eq(2L), eq("2026-11"), eq("Maintenance 2026-11"), any(),
-                eq(new BigDecimal("3500.50")), eq(new BigDecimal("3500.50")));
+                eq(new BigDecimal("3500.50")), eq(new BigDecimal("3500.50")), eq("unpaid"));
     }
 
     @Test
@@ -160,5 +162,106 @@ class InvoiceServiceTest {
         assertEquals(new BigDecimal("1500.25"), metrics.get("total_collected"));
         assertEquals(new BigDecimal("4499.75"), metrics.get("total_outstanding"));
         assertEquals(1L, metrics.get("partially_paid_count"));
+    }
+
+    @Test
+    void createInvoice_zeroAmount_setsPaidAndNoChargeDisplayStatus() {
+        when(jdbc.queryForObject(contains("FROM society_memberships sm"), eq(Integer.class), eq(1L), eq(1L)))
+                .thenReturn(1);
+        when(jdbc.queryForList(contains("FROM flats WHERE id = ?"), eq(10L), eq(1L)))
+                .thenReturn(List.of(Map.of("id", 10L, "unit_number", "A-101", "monthly_maintenance", BigDecimal.ZERO, "active", true)));
+        when(jdbc.update(any(PreparedStatementCreator.class), any(KeyHolder.class)))
+                .thenAnswer(inv -> {
+                    ((org.springframework.jdbc.support.GeneratedKeyHolder) inv.getArgument(1)).getKeyList().add(Map.of("GENERATED_KEY", 200L));
+                    return 1;
+                });
+
+        Map<String, Object> created = invoiceService.createInvoice(1L, 1L,
+                new CreateInvoiceRequest(10L, "2026-12", LocalDate.of(2026, 12, 15), BigDecimal.ZERO, "Zero fee"),
+                "req-z", "127.0.0.1");
+
+        assertEquals("paid", created.get("status"));
+        assertEquals("no_charge", created.get("display_status"));
+        assertEquals(new BigDecimal("0.00"), created.get("balance_amount"));
+    }
+
+    @Test
+    void manualSettleInvoice_validAmount_updatesInvoiceRecordsSettlementAndAuditsWithoutBankTx() {
+        when(jdbc.queryForObject(contains("FROM society_memberships sm"), eq(Integer.class), eq(1L), eq(1L)))
+                .thenReturn(1);
+        when(jdbc.queryForList(contains("FROM manual_invoice_settlements"), eq(1L), eq("idem-1")))
+                .thenReturn(List.of());
+        when(jdbc.queryForList(contains("FROM invoices"), eq(55L), eq(1L)))
+                .thenReturn(List.of(Map.of(
+                        "id", 55L, "flat_id", 10L, "billing_period", "2026-12",
+                        "total_amount", new BigDecimal("3000.00"),
+                        "paid_amount", new BigDecimal("0.00"),
+                        "balance_amount", new BigDecimal("3000.00"),
+                        "status", "unpaid")));
+        lenient().when(jdbc.update(any(PreparedStatementCreator.class), any(KeyHolder.class)))
+                .thenAnswer(inv -> {
+                    ((org.springframework.jdbc.support.GeneratedKeyHolder) inv.getArgument(1)).getKeyList().add(Map.of("GENERATED_KEY", 901L));
+                    return 1;
+                });
+
+        Map<String, Object> res = invoiceService.manualSettleInvoice(
+                1L, 1L, 55L,
+                new ManualSettleInvoiceRequest(new BigDecimal("3000.00"), "cash", "RCPT-101", "Paid in office", "idem-1"),
+                "req-s1", "127.0.0.1");
+
+        assertEquals("paid", res.get("status"));
+        assertEquals(new BigDecimal("0.00"), res.get("balance_amount"));
+        verify(jdbc).update(contains("INSERT INTO audit_logs"), eq(1L), eq(1L), eq(55L), eq(901L), eq(10L),
+                eq(new BigDecimal("3000.00")), eq("cash"), eq("RCPT-101"), eq("Paid in office"), eq("paid"),
+                eq("req-s1"), eq("127.0.0.1"));
+        verify(jdbc, never()).update(contains("bank_transactions"), any(Object[].class));
+    }
+
+    @Test
+    void manualSettleInvoice_zeroBalanceOrOverpayment_throwsConflictOrUnprocessable() {
+        when(jdbc.queryForObject(contains("FROM society_memberships sm"), eq(Integer.class), eq(1L), eq(1L)))
+                .thenReturn(1);
+        when(jdbc.queryForList(contains("FROM invoices"), eq(56L), eq(1L)))
+                .thenReturn(List.of(Map.of(
+                        "id", 56L, "flat_id", 10L, "billing_period", "2026-12",
+                        "total_amount", BigDecimal.ZERO, "paid_amount", BigDecimal.ZERO,
+                        "balance_amount", BigDecimal.ZERO, "status", "paid")));
+
+        AuthException noDue = assertThrows(AuthException.class, () -> invoiceService.manualSettleInvoice(
+                1L, 1L, 56L,
+                new ManualSettleInvoiceRequest(new BigDecimal("100.00"), "cash", "R-1", "Test", null),
+                "req-s2", "127.0.0.1"));
+        assertEquals(HttpStatus.CONFLICT, noDue.status());
+        assertEquals("NO_AMOUNT_DUE", noDue.code());
+    }
+
+    @Test
+    void createBill_allActiveFlats_billsAllAndIsIdempotent() {
+        when(jdbc.queryForObject(contains("FROM society_memberships sm"), eq(Integer.class), eq(1L), eq(1L)))
+                .thenReturn(1);
+        when(jdbc.queryForList(contains("FROM bill_batches"), eq(1L), eq("bill-idem-1")))
+                .thenReturn(List.of());
+        when(jdbc.queryForList(contains("FROM flats f"), eq(1L)))
+                .thenReturn(List.of(
+                        Map.of("flat_id", 10L, "unit_number", "A-101", "building_name", "Wing A"),
+                        Map.of("flat_id", 11L, "unit_number", "A-102", "building_name", "Wing A")));
+        when(jdbc.update(any(PreparedStatementCreator.class), any(KeyHolder.class)))
+                .thenAnswer(inv -> {
+                    ((org.springframework.jdbc.support.GeneratedKeyHolder) inv.getArgument(1)).getKeyList().add(Map.of("GENERATED_KEY", 42L));
+                    return 1;
+                });
+
+        Map<String, Object> bill = invoiceService.createBill(1L, 1L,
+                new CreateBillRequest("Lift Repair", "repairs", "Annual repair", new BigDecimal("500.00"),
+                        LocalDate.of(2026, 12, 20), "all_active_flats", null, "bill-idem-1"),
+                "req-b1", "127.0.0.1");
+
+        assertEquals(2, bill.get("flats_billed_count"));
+        assertEquals(new BigDecimal("1000.00"), bill.get("total_amount"));
+        assertEquals("BILL-42", bill.get("billing_period"));
+        verify(jdbc, times(2)).update(contains("INSERT INTO invoices"), eq(1L), anyLong(), eq("BILL-42"),
+                eq("repairs"), eq("Lift Repair"), eq(42L), eq("Annual repair"),
+                eq(java.sql.Date.valueOf(LocalDate.of(2026, 12, 20))),
+                eq(new BigDecimal("500.00")), eq(new BigDecimal("500.00")));
     }
 }

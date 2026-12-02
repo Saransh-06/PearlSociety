@@ -38,9 +38,31 @@ public class MembershipService {
         }
         Integer societyCount = jdbc.queryForObject("SELECT COUNT(*) FROM societies WHERE id = ? AND active = TRUE", Integer.class, societyId);
         if (societyCount == null || societyCount == 0) throw new AuthException(HttpStatus.NOT_FOUND, "SOCIETY_NOT_FOUND", "Society not found");
-        List<Long> flats = jdbc.query("SELECT id FROM flats WHERE society_id = ? AND unit_number = ? AND active = TRUE",
-                (rs, rowNum) -> rs.getLong(1), societyId, body.flat_unit_number().trim());
-        if (flats.isEmpty()) throw new AuthException(HttpStatus.NOT_FOUND, "FLAT_NOT_FOUND", "Flat not found in this society");
+        if (body.building_id() != null) {
+            Integer bldgCount = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM buildings WHERE id = ? AND society_id = ? AND active = TRUE",
+                    Integer.class, body.building_id(), societyId);
+            if (bldgCount == null || bldgCount == 0) {
+                throw new AuthException(HttpStatus.NOT_FOUND, "BUILDING_NOT_FOUND", "Selected building was not found in this society");
+            }
+        }
+        String normalizedUnit = body.flat_unit_number().trim().replaceAll("\\s+", " ");
+        List<Long> flats = jdbc.query("""
+                SELECT id FROM flats
+                WHERE society_id = ? AND active = TRUE
+                  AND (? IS NULL OR building_id = ?)
+                  AND LOWER(TRIM(unit_number)) = LOWER(?)
+                LIMIT 2
+                """,
+                (rs, rowNum) -> rs.getLong(1), societyId, body.building_id(), body.building_id(), normalizedUnit);
+        if (flats.isEmpty()) {
+            throw new AuthException(HttpStatus.NOT_FOUND, "FLAT_NOT_FOUND",
+                    "Flat not found in the selected society and building. Please check the flat number or contact your society admin.");
+        }
+        if (flats.size() > 1) {
+            throw new AuthException(HttpStatus.CONFLICT, "AMBIGUOUS_FLAT",
+                    "Multiple flats match that unit number. Please select your building or contact your society admin.");
+        }
 
         List<Map<String, Object>> existing = jdbc.queryForList("SELECT id, status FROM society_memberships WHERE society_id = ? AND user_id = ? FOR UPDATE", societyId, userId);
         long membershipId;
