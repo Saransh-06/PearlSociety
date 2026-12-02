@@ -71,28 +71,42 @@ public class BrevoEmailSender implements EmailSender {
     }
 
     @Override
-    public void send(String email, String code, String purpose) {
-        if (apiKey.isBlank() || senderEmail.isBlank()) {
-            throw new IllegalStateException("BREVO_API_KEY and BREVO_SENDER_EMAIL must be configured before sending OTP email");
-        }
+    public boolean isConfigured() {
+        return !apiKey.isBlank() && !senderEmail.isBlank();
+    }
 
+    @Override
+    public void send(String email, String code, String purpose) {
         String label = switch (purpose) {
             case "login" -> "sign-in";
             case "admin_login" -> "admin sign-in";
+            case "password_reset" -> "admin password reset";
             default -> "email verification";
         };
         String textContent = "Your Pearl Society " + label
                 + " code is " + code + ". It expires in 5 minutes. If you did not request it, ignore this email.";
+        dispatchEmail(email, "Pearl Society verification code", textContent, purpose);
+    }
+
+    @Override
+    public void sendTransactionalEmail(String toEmail, String subject, String textBody) {
+        dispatchEmail(toEmail, subject, textBody, "transactional");
+    }
+
+    private void dispatchEmail(String email, String subject, String textContent, String purpose) {
+        if (!isConfigured()) {
+            throw new IllegalStateException("BREVO_API_KEY and BREVO_SENDER_EMAIL must be configured before sending email");
+        }
 
         String payload;
         try {
             payload = objectMapper.writeValueAsString(Map.of(
                     "sender", Map.of("name", senderName, "email", senderEmail),
                     "to", List.of(Map.of("email", email)),
-                    "subject", "Pearl Society verification code",
+                    "subject", subject,
                     "textContent", textContent));
         } catch (Exception e) {
-            throw new OtpDeliveryException("Unable to send verification email right now. Please try again shortly.");
+            throw new OtpDeliveryException("Unable to send email right now. Please try again shortly.");
         }
 
         int attempt = 0;

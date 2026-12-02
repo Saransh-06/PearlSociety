@@ -295,7 +295,7 @@ public class PaymentSubmissionService {
                     extracted_payer = ?,
                     extracted_displayed_status = ?,
                     ai_confidence = CAST(? AS JSON),
-                    ai_raw_response = CAST(? AS JSON),
+                    ai_raw_response = NULL,
                     gemini_model = ?,
                     ai_processing_status = 'succeeded',
                     ai_error_message = NULL,
@@ -311,7 +311,6 @@ public class PaymentSubmissionService {
                 ext.payerName(),
                 ext.displayedStatus(),
                 confJson,
-                ext.rawResponseJson(),
                 model,
                 submissionId,
                 societyId);
@@ -419,20 +418,29 @@ public class PaymentSubmissionService {
         }
         BigDecimal bankAmount = rawBankAmount.setScale(2, RoundingMode.HALF_UP);
 
-        String subUtr = UtrNormalizer.normalize((String) sub.get("extracted_normalized_utr"));
+        String rawVerifiedUtr = (req != null && req.verified_utr() != null && !req.verified_utr().isBlank())
+                ? req.verified_utr().trim()
+                : null;
+        String subUtr = rawVerifiedUtr != null
+                ? UtrNormalizer.normalize(rawVerifiedUtr)
+                : UtrNormalizer.normalize((String) sub.get("extracted_normalized_utr"));
         if (subUtr != null && !subUtr.equals(bankUtr)) {
             throw new AuthException(HttpStatus.CONFLICT, "UTR_MISMATCH",
                     "Submission UTR " + subUtr + " does not match bank transaction UTR " + bankUtr);
         }
 
-        BigDecimal subAmount = (BigDecimal) sub.get("extracted_amount");
+        BigDecimal subAmount = (req != null && req.verified_amount() != null)
+                ? req.verified_amount()
+                : (BigDecimal) sub.get("extracted_amount");
         if (subAmount != null && bankAmount.subtract(subAmount).abs().compareTo(ReconciliationService.AMOUNT_TOLERANCE) > 0) {
             throw new AuthException(HttpStatus.CONFLICT, "AMOUNT_MISMATCH",
                     "Submission amount " + subAmount + " does not match bank transaction amount " + bankAmount);
         }
 
         String notes = (req != null && req.notes() != null && !req.notes().isBlank()) ? req.notes().trim() : null;
-        LocalDate subDate = ReconciliationService.toLocalDate(sub.get("extracted_date"));
+        LocalDate subDate = (req != null && req.verified_date() != null)
+                ? req.verified_date()
+                : ReconciliationService.toLocalDate(sub.get("extracted_date"));
         if (subDate != null && bankDate != null
                 && Math.abs(ChronoUnit.DAYS.between(subDate, bankDate)) > ReconciliationService.MAX_DATE_DIFF_DAYS
                 && notes == null) {
@@ -547,12 +555,27 @@ public class PaymentSubmissionService {
                     """, societyId, flatId, ledgerEntryId, advanceCreditAmount, advanceCreditAmount);
         }
 
-        // 6. Update submission status and any matching approval request
+        // 6. Update submission status (persisting any admin-verified claim edits) and matching approval request
         jdbc.update("""
                 UPDATE payment_submissions
-                SET status = 'approved', matched_bank_tx_id = ?, review_notes = ?, updated_at = UTC_TIMESTAMP(6)
+                SET status = 'approved',
+                    matched_bank_tx_id = ?,
+                    review_notes = ?,
+                    extracted_utr = COALESCE(?, extracted_utr),
+                    extracted_normalized_utr = COALESCE(?, extracted_normalized_utr),
+                    extracted_amount = COALESCE(?, extracted_amount),
+                    extracted_date = COALESCE(?, extracted_date),
+                    updated_at = UTC_TIMESTAMP(6)
                 WHERE id = ? AND society_id = ?
-                """, bankTxId, notes != null ? notes : "Approved against bank UTR " + bankUtr, submissionId, societyId);
+                """,
+                bankTxId,
+                notes != null ? notes : "Approved against bank UTR " + bankUtr,
+                rawVerifiedUtr,
+                rawVerifiedUtr != null ? UtrNormalizer.normalize(rawVerifiedUtr) : null,
+                req != null ? req.verified_amount() : null,
+                (req != null && req.verified_date() != null) ? Date.valueOf(req.verified_date()) : null,
+                submissionId,
+                societyId);
 
         jdbc.update("""
                 UPDATE admin_approval_requests

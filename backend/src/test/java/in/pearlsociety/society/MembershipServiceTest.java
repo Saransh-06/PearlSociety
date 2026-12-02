@@ -99,4 +99,23 @@ class MembershipServiceTest {
                 () -> membershipService.pendingRequests(1L, 999L));
         assertEquals(HttpStatus.FORBIDDEN, ex.status());
     }
+
+    @Test
+    void requestJoin_unknownFlatNumber_throwsNotFoundWithoutCreatingFlat() {
+        when(jdbc.query(contains("FROM users WHERE id = ?"), any(org.springframework.jdbc.core.ResultSetExtractor.class), eq(20L)))
+                .thenReturn(Map.of("id", 20L, "full_name", "Rohan", "email_verified", true));
+        when(jdbc.queryForObject(contains("FROM societies WHERE id = ?"), eq(Integer.class), eq(1L)))
+                .thenReturn(1);
+        when(jdbc.queryForObject(contains("FROM buildings WHERE id = ?"), eq(Integer.class), eq(2L), eq(1L)))
+                .thenReturn(1);
+        when(jdbc.query(contains("LOWER(TRIM(unit_number)) = LOWER(?)"), any(org.springframework.jdbc.core.RowMapper.class),
+                eq(1L), eq(2L), eq(2L), eq("z-999")))
+                .thenReturn(List.of());
+
+        AuthException ex = assertThrows(AuthException.class,
+                () -> membershipService.requestJoin(20L, 1L, new JoinRequestDto("  z-999 ", null, 2L), "req-j1", "127.0.0.1"));
+        assertEquals(HttpStatus.NOT_FOUND, ex.status());
+        assertEquals("FLAT_NOT_FOUND", ex.code());
+        verify(jdbc, never()).update(contains("INSERT INTO flats"), any(Object[].class));
+    }
 }

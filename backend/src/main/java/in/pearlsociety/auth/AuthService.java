@@ -1,7 +1,9 @@
 package in.pearlsociety.auth;
 
 import in.pearlsociety.auth.AuthDtos.AdminChangePasswordRequest;
+import in.pearlsociety.auth.AuthDtos.AdminForgotPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.AdminLoginRequest;
+import in.pearlsociety.auth.AuthDtos.AdminResetPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentSignupRequest;
 import in.pearlsociety.auth.AuthDtos.SignupRequest;
 import in.pearlsociety.auth.AuthDtos.VerifyOtpRequest;
@@ -92,14 +94,46 @@ public class AuthService {
             throw new AuthException(HttpStatus.NOT_FOUND, "SOCIETY_NOT_FOUND", "Selected society was not found");
         }
 
-        List<Map<String, Object>> flats = jdbc.queryForList("""
-                SELECT id, building_id FROM flats
-                WHERE id = ? AND society_id = ? AND active = TRUE
-                LIMIT 1
-                """, request.flat_id(), request.society_id());
-        if (flats.isEmpty()) {
-            throw new AuthException(HttpStatus.NOT_FOUND, "FLAT_NOT_FOUND", "Selected flat was not found in this society");
+        if (request.building_id() != null) {
+            Integer buildingActive = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM buildings WHERE id = ? AND society_id = ? AND active = TRUE",
+                    Integer.class, request.building_id(), request.society_id());
+            if (buildingActive == null || buildingActive == 0) {
+                throw new AuthException(HttpStatus.NOT_FOUND, "BUILDING_NOT_FOUND", "Selected building was not found in this society");
+            }
         }
+
+        List<Map<String, Object>> flats;
+        String enteredUnit = request.flat_unit_number() != null
+                ? request.flat_unit_number().trim().replaceAll("\\s+", " ")
+                : "";
+        if (!enteredUnit.isEmpty()) {
+            flats = jdbc.queryForList("""
+                    SELECT id, building_id FROM flats
+                    WHERE society_id = ? AND active = TRUE
+                      AND (? IS NULL OR building_id = ?)
+                      AND LOWER(TRIM(unit_number)) = LOWER(?)
+                    LIMIT 2
+                    """, request.society_id(), request.building_id(), request.building_id(), enteredUnit);
+        } else if (request.flat_id() != null) {
+            flats = jdbc.queryForList("""
+                    SELECT id, building_id FROM flats
+                    WHERE id = ? AND society_id = ? AND active = TRUE
+                    LIMIT 1
+                    """, request.flat_id(), request.society_id());
+        } else {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "FLAT_REQUIRED", "Flat number is required");
+        }
+
+        if (flats.isEmpty()) {
+            throw new AuthException(HttpStatus.NOT_FOUND, "FLAT_NOT_FOUND",
+                    "Flat not found in the selected society and building. Please check the flat number or contact your society admin.");
+        }
+        if (flats.size() > 1) {
+            throw new AuthException(HttpStatus.CONFLICT, "AMBIGUOUS_FLAT",
+                    "Multiple flats match that number. Please select your building or contact your society admin.");
+        }
+        long resolvedFlatId = ((Number) flats.getFirst().get("id")).longValue();
         Object flatBuildingObj = flats.getFirst().get("building_id");
         Long flatBuildingId = flatBuildingObj instanceof Number n ? n.longValue() : null;
         if (request.building_id() != null && !request.building_id().equals(flatBuildingId)) {
@@ -125,7 +159,7 @@ public class AuthService {
                     expires_at = ?, consumed_at = NULL, updated_at = ?
                 WHERE normalized_email = ?
                 """,
-                request.email().trim(), fullName, phone, request.society_id(), flatBuildingId, request.flat_id(),
+                request.email().trim(), fullName, phone, request.society_id(), flatBuildingId, resolvedFlatId,
                 timestamp(expires), timestamp(now), email);
         if (updated == 0) {
             jdbc.update("""
@@ -134,7 +168,7 @@ public class AuthService {
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     request.email().trim(), email, fullName, phone, request.society_id(), flatBuildingId,
-                    request.flat_id(), timestamp(expires));
+                    resolvedFlatId, timestamp(expires));
         }
 
         issueRawOtp(null, email, "signup_verification", requestIp, now);
@@ -205,6 +239,11 @@ public class AuthService {
                     SET failed_attempts = ?, last_failed_at = ?, locked_until = ?, updated_at = ?
                     WHERE id = ?
                     """, nextAttempts, timestamp(now), nextLock != null ? timestamp(nextLock) : null, timestamp(now), credId);
+            long failedUserId = ((Number) row.get("user_id")).longValue();
+            auditAdminAuth(request.society_id(), failedUserId,
+                    nextLock != null ? "auth.admin_account_locked" : "auth.admin_login_failed",
+                    nextLock != null ? "Account locked after failed attempts" : "Invalid admin credentials",
+                    requestIp);
             if (nextLock != null) {
                 throw new AuthException(HttpStatus.LOCKED, "ACCOUNT_LOCKED",
                         "Account is temporarily locked due to failed login attempts. Try again later.");
@@ -221,6 +260,7 @@ public class AuthService {
         enforceRequestLimit(email, "admin_login");
         long userId = ((Number) row.get("user_id")).longValue();
         issueRawOtp(userId, email, "admin_login", requestIp, now);
+        auditAdminAuth(request.society_id(), userId, "auth.admin_otp_sent", "Admin password verified and OTP issued", requestIp);
 
         return Map.of(
                 "message", "Verification code sent to your provisioned admin email.",
@@ -264,6 +304,139 @@ public class AuthService {
                 INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, request_id, ip_address)
                 VALUES (?, ?, 'auth.admin_password_changed', 'admin_credential', ?, ?, ?)
                 """, request.society_id(), userId, row.get("cred_id"), requestId, ip);
+    }
+
+    /**
+     * Step 1 of Society Admin forgotten-password reset:
+     * Applies rate limiting first and always returns without revealing whether an admin account exists.
+     */
+    @Transactional(noRollbackFor = AuthException.class)
+    public void requestAdminPasswordReset(AdminForgotPasswordRequest request, String requestIp) {
+        if (mailer == null || !mailer.isConfigured()) {
+            throw new AuthException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_NOT_CONFIGURED",
+                    "Password reset is unavailable because email delivery is not configured.");
+        }
+        String email = normalizeEmail(request.email());
+        enforceRequestLimit(email, "password_reset");
+
+        LocalDateTime now = utcNow();
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT u.id AS user_id
+                FROM users u
+                JOIN society_memberships sm ON sm.user_id = u.id AND sm.society_id = ?
+                JOIN societies s ON s.id = sm.society_id
+                JOIN admin_credentials ac ON ac.membership_id = sm.id AND ac.society_id = sm.society_id
+                WHERE u.normalized_email = ?
+                  AND u.account_status = 'active'
+                  AND u.email_verified = TRUE
+                  AND s.active = TRUE
+                  AND sm.status = 'active'
+                  AND sm.role IN ('admin', 'treasurer')
+                LIMIT 1
+                """, request.society_id(), email);
+        if (rows.isEmpty()) {
+            return;
+        }
+        long userId = ((Number) rows.getFirst().get("user_id")).longValue();
+        issueRawOtp(userId, email, "password_reset", requestIp, now);
+        auditAdminAuth(request.society_id(), userId, "auth.admin_password_reset_requested",
+                "Admin password reset code issued", requestIp);
+    }
+
+    /**
+     * Step 2 of Society Admin forgotten-password reset:
+     * Validates single-use HMAC-hashed OTP, updates Argon2id password hash, consumes OTP,
+     * and revokes all active refresh sessions without altering role, membership, email, or status.
+     */
+    @Transactional(noRollbackFor = AuthException.class)
+    public void resetAdminPassword(AdminResetPasswordRequest request, String requestId, String requestIp) {
+        if (mailer == null || !mailer.isConfigured()) {
+            throw new AuthException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_NOT_CONFIGURED",
+                    "Password reset is unavailable because email delivery is not configured.");
+        }
+        String email = normalizeEmail(request.email());
+        LocalDateTime now = utcNow();
+
+        List<Map<String, Object>> otpRows = jdbc.queryForList("""
+                SELECT id, user_id, otp_hash, attempts, max_attempts, expires_at
+                FROM email_otps
+                WHERE normalized_email = ? AND purpose = 'password_reset'
+                  AND consumed_at IS NULL AND invalidated_at IS NULL
+                ORDER BY id DESC LIMIT 1 FOR UPDATE
+                """, email);
+        if (otpRows.isEmpty()) {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+        Map<String, Object> otp = otpRows.getFirst();
+        long otpId = ((Number) otp.get("id")).longValue();
+        int attempts = ((Number) otp.get("attempts")).intValue();
+        int maxAttempts = ((Number) otp.get("max_attempts")).intValue();
+        LocalDateTime expires = toLocalDateTime(otp.get("expires_at"));
+
+        if (expires == null || !expires.isAfter(now)) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+        if (attempts >= maxAttempts) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.TOO_MANY_REQUESTS, "OTP_MAX_ATTEMPTS", "Too many incorrect attempts");
+        }
+
+        byte[] expected = HexFormat.of().parseHex((String) otp.get("otp_hash"));
+        byte[] supplied = HexFormat.of().parseHex(hmacOtp(request.otp()));
+        if (!MessageDigest.isEqual(expected, supplied)) {
+            int next = attempts + 1;
+            jdbc.update("UPDATE email_otps SET attempts = ?, invalidated_at = ? WHERE id = ?",
+                    next, next >= maxAttempts ? timestamp(now) : null, otpId);
+            if (next >= maxAttempts) {
+                throw new AuthException(HttpStatus.TOO_MANY_REQUESTS, "OTP_MAX_ATTEMPTS", "Too many incorrect attempts");
+            }
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+
+        List<Map<String, Object>> credRows = jdbc.queryForList("""
+                SELECT u.id AS user_id, ac.id AS cred_id
+                FROM users u
+                JOIN society_memberships sm ON sm.user_id = u.id AND sm.society_id = ?
+                JOIN societies s ON s.id = sm.society_id
+                JOIN admin_credentials ac ON ac.membership_id = sm.id AND ac.society_id = sm.society_id
+                WHERE u.normalized_email = ?
+                  AND u.account_status = 'active'
+                  AND u.email_verified = TRUE
+                  AND s.active = TRUE
+                  AND sm.status = 'active'
+                  AND sm.role IN ('admin', 'treasurer')
+                LIMIT 1
+                FOR UPDATE
+                """, request.society_id(), email);
+        if (credRows.isEmpty()) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+
+        long userId = ((Number) credRows.getFirst().get("user_id")).longValue();
+        long credId = ((Number) credRows.getFirst().get("cred_id")).longValue();
+        String newHash = passwordEncoder.encode(request.new_password());
+
+        jdbc.update("""
+                UPDATE admin_credentials
+                SET password_hash = ?, must_change_password = FALSE, failed_attempts = 0,
+                    locked_until = NULL, password_updated_at = ?, updated_at = ?
+                WHERE id = ?
+                """, newHash, timestamp(now), timestamp(now), credId);
+
+        jdbc.update("UPDATE email_otps SET consumed_at = ? WHERE id = ?", timestamp(now), otpId);
+
+        jdbc.update("""
+                UPDATE auth_sessions
+                SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL
+                """, timestamp(now), userId);
+
+        jdbc.update("""
+                INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, request_id, ip_address)
+                VALUES (?, ?, 'auth.admin_password_reset', 'admin_credential', ?, ?, ?)
+                """, request.society_id(), userId, credId, requestId, requestIp);
     }
 
     private void issueOtp(String email, String purpose, String requestIp) {
@@ -693,6 +866,17 @@ public class AuthService {
             throw new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_SESSION", "Refresh session is invalid");
         }
         return new TokenParts(parts[0], parts[1]);
+    }
+
+    private void auditAdminAuth(long societyId, Long actorUserId, String action, String note, String ip) {
+        try {
+            jdbc.update("""
+                    INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, ip_address)
+                    VALUES (?, ?, ?, 'admin_auth', ?, JSON_OBJECT('note', ?), ?)
+                    """, societyId, actorUserId, action, actorUserId != null ? actorUserId : 0L, note, ip);
+        } catch (Exception ignored) {
+            // Never let audit-log write failure mask authentication errors.
+        }
     }
 
     public record SessionResult(long userId, String accessToken, String refreshCookie, String portal, boolean mustChangePassword) {}

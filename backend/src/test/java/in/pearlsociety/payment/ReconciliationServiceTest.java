@@ -237,4 +237,31 @@ class ReconciliationServiceTest {
         assertEquals("pending_review", failDate.status());
         assertEquals("DATE_DISCREPANCY", failDate.decisionCase());
     }
+
+    @Test
+    void evaluate_multipleMatchingBankTransactions_routesToPendingReviewWithoutLedgerCredit() {
+        ReconciliationService service = new ReconciliationService(jdbc);
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        when(jdbc.queryForObject(contains("FROM ledger_entries"), eq(Integer.class), eq(1L), eq("TXN12345678")))
+                .thenReturn(0);
+        when(jdbc.queryForObject(contains("FROM payment_submissions"), eq(Integer.class), eq(1L), eq("TXN12345678"), eq(20L)))
+                .thenReturn(0);
+        when(jdbc.queryForList(contains("FROM bank_transactions"), eq(1L), eq("TXN12345678")))
+                .thenReturn(List.of(
+                        Map.of("id", 5L, "amount", new BigDecimal("3000.00"), "transaction_date", Date.valueOf(today), "is_consumed", false),
+                        Map.of("id", 6L, "amount", new BigDecimal("3000.00"), "transaction_date", Date.valueOf(today), "is_consumed", false)));
+
+        ExtractionResult ext = new ExtractionResult(
+                new BigDecimal("3000.00"), "TXN12345678", today, null,
+                null, null, null, Map.of("overall", 0.95), List.of(), null);
+
+        EvaluationResult res = service.evaluate(1L, 20L, ExtractionOutcome.ok(ext));
+
+        assertEquals("pending_review", res.status());
+        assertEquals("MULTIPLE_BANK_MATCHES", res.decisionCase());
+        assertNull(res.matchedBankTxId());
+        verify(jdbc, never()).update(contains("INSERT INTO ledger_entries"), any(Object[].class));
+        verify(jdbc, never()).update(contains("UPDATE invoices"), any(Object[].class));
+        verify(jdbc, never()).update(contains("INSERT INTO admin_decisions"), any(Object[].class));
+    }
 }

@@ -42,8 +42,12 @@ public class SecurityConfig {
                                 .authorizeHttpRequests(auth -> auth
                                                 .requestMatchers("/api/v1/auth/signup", "/api/v1/auth/resident/signup",
                                                                 "/api/v1/auth/otp/**", "/api/v1/auth/admin/login",
+                                                                "/api/v1/auth/admin/forgot-password",
+                                                                "/api/v1/auth/admin/reset-password",
                                                                 "/api/v1/auth/refresh", "/api/v1/auth/logout",
                                                                 "/api/v1/public/societies/**",
+                                                                "/api/v1/public/society-registration/**",
+                                                                "/api/v1/operator/society-invitations/**",
                                                                 "/api/v1/health", "/api/v1/health/ready",
                                                                 "/api/v1/api-docs/**", "/api/v1/swagger-ui/**",
                                                                 "/api/v1/swagger-ui.html",

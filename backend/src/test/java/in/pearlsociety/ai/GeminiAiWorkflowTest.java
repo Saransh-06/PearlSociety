@@ -143,4 +143,88 @@ class GeminiAiWorkflowTest {
         assertEquals(50L, outcome.proposals().getFirst().bankTransactionId());
         assertEquals(1, outcome.warnings().size());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void geminiPaymentExtractor_strictSchemaStringAmountAndConfidence_parsesAndOmitsRawJson() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        HttpResponse<String> resp = mock(HttpResponse.class);
+        when(resp.statusCode()).thenReturn(200);
+        when(resp.body()).thenReturn("""
+                {
+                  "candidates": [{
+                    "content": {
+                      "parts": [{
+                        "text": "{\\"utr\\": \\"UTR-44556677\\", \\"amount\\": \\"2500.50\\", \\"transaction_date\\": \\"2026-11-25\\", \\"confidence\\": \\"high\\"}"
+                      }]
+                    }
+                  }]
+                }
+                """);
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(resp);
+
+        GeminiPaymentExtractor extractor = new GeminiPaymentExtractor(
+                mapper, http, "test-key", "gemini-1.5-flash", "https://example.test");
+
+        ExtractionOutcome outcome = extractor.extract(new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47}, "image/png", "ignored hint");
+
+        assertTrue(outcome.success());
+        assertEquals("UTR-44556677", outcome.result().utr());
+        assertEquals(0, new BigDecimal("2500.50").compareTo(outcome.result().amount()));
+        assertEquals(LocalDate.of(2026, 11, 25), outcome.result().transactionDate());
+        assertTrue(outcome.result().confidence().get("overall") >= 0.9);
+        assertNull(outcome.result().rawResponseJson());
+    }
+
+    @Test
+    void geminiPaymentExtractor_missingFields_returnsNullsAndMissingList() {
+        GeminiPaymentExtractor extractor = new GeminiPaymentExtractor(
+                mapper, mock(HttpClient.class), "test-key", "gemini-1.5-flash", "https://example.test");
+
+        ExtractionOutcome outcome = extractor.parseStructuredJson("""
+                {"utr": null, "amount": "1500.00", "transaction_date": null, "confidence": "low"}
+                """);
+
+        assertTrue(outcome.success());
+        assertNull(outcome.result().utr());
+        assertEquals(0, new BigDecimal("1500.00").compareTo(outcome.result().amount()));
+        assertNull(outcome.result().transactionDate());
+        assertTrue(outcome.result().missingFields().containsAll(List.of("utr", "transaction_date")));
+        assertTrue(outcome.result().confidence().get("overall") < 0.70);
+    }
+
+    @Test
+    void geminiPaymentExtractor_invalidAmountOrInvalidIsoDate_failsSafely() {
+        GeminiPaymentExtractor extractor = new GeminiPaymentExtractor(
+                mapper, mock(HttpClient.class), "test-key", "gemini-1.5-flash", "https://example.test");
+
+        ExtractionOutcome negAmt = extractor.parseStructuredJson("""
+                {"utr": "TXN12345678", "amount": "-50.00", "transaction_date": "2026-11-20", "confidence": "high"}
+                """);
+        assertFalse(negAmt.success());
+
+        ExtractionOutcome badAmt = extractor.parseStructuredJson("""
+                {"utr": "TXN12345678", "amount": "not-a-decimal", "transaction_date": "2026-11-20", "confidence": "high"}
+                """);
+        assertFalse(badAmt.success());
+
+        ExtractionOutcome badDate = extractor.parseStructuredJson("""
+                {"utr": "TXN12345678", "amount": "100.00", "transaction_date": "2026-02-30", "confidence": "high"}
+                """);
+        assertFalse(badDate.success());
+    }
+
+    @Test
+    void geminiPaymentExtractor_disabledFlag_blocksHttpAndMarksNotConfigured() {
+        HttpClient http = mock(HttpClient.class);
+        GeminiHttpSupport support = new GeminiHttpSupport(
+                mapper, http, "test-key", "gemini-1.5-flash", "https://example.test", 5, 0, 10, 0L);
+        GeminiPaymentExtractor extractor = new GeminiPaymentExtractor(mapper, support, false);
+
+        assertFalse(extractor.isConfigured());
+        ExtractionOutcome outcome = extractor.extract(new byte[]{1, 2, 3}, "image/png", null);
+
+        assertFalse(outcome.success());
+        verifyNoInteractions(http);
+    }
 }

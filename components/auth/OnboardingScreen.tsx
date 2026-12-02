@@ -186,30 +186,19 @@ export function OnboardingScreen({ user, onRefreshProfile, onLogout }: Onboardin
                 <label htmlFor="join-flat" className="block text-xs font-semibold text-slate-700 mb-1">
                   Flat / Unit Number
                 </label>
-                {flats.length > 0 ? (
-                  <select
-                    id="join-flat"
-                    value={flatUnitNumber}
-                    onChange={(e) => setFlatUnitNumber(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none"
-                  >
-                    {flats.map((f) => (
-                      <option key={f.id} value={f.unit_number}>
-                        {f.building_name ? `${f.building_name} — ${f.unit_number}` : f.unit_number}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    id="join-flat"
-                    type="text"
-                    required
-                    value={flatUnitNumber}
-                    onChange={(e) => setFlatUnitNumber(e.target.value)}
-                    placeholder="e.g. A-402"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none"
-                  />
-                )}
+                <input
+                  id="join-flat"
+                  type="text"
+                  required
+                  maxLength={40}
+                  value={flatUnitNumber}
+                  onChange={(e) => setFlatUnitNumber(e.target.value)}
+                  placeholder="e.g. A-402"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Enter your registered flat number. If not recognized, contact your society admin.
+                </p>
               </div>
 
               <div>

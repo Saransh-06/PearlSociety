@@ -1,8 +1,11 @@
 package in.pearlsociety.invoice;
 
 import in.pearlsociety.auth.AuthException;
+import in.pearlsociety.invoice.InvoiceDtos.CreateBillRequest;
 import in.pearlsociety.invoice.InvoiceDtos.CreateInvoiceRequest;
 import in.pearlsociety.invoice.InvoiceDtos.GenerateInvoicesRequest;
+import in.pearlsociety.invoice.InvoiceDtos.ManualSettleInvoiceRequest;
+import in.pearlsociety.invoice.InvoiceDtos.PreviewBillRequest;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -52,13 +55,15 @@ public class InvoiceService {
                 ? req.description().trim()
                 : "Maintenance " + req.billing_period();
 
+        String initialStatus = total.compareTo(BigDecimal.ZERO) == 0 ? "paid" : "unpaid";
+
         KeyHolder keyHolder = new GeneratedKeyHolder();
         try {
             jdbc.update(conn -> {
                 PreparedStatement ps = conn.prepareStatement("""
                         INSERT INTO invoices (society_id, flat_id, billing_period, description, due_date,
                                               total_amount, paid_amount, balance_amount, status)
-                        VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, 'unpaid')
+                        VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, ?)
                         """, new String[]{"id"});
                 ps.setLong(1, societyId);
                 ps.setLong(2, req.flat_id());
@@ -67,6 +72,7 @@ public class InvoiceService {
                 ps.setDate(5, Date.valueOf(req.due_date()));
                 ps.setBigDecimal(6, total);
                 ps.setBigDecimal(7, total);
+                ps.setString(8, initialStatus);
                 return ps;
             }, keyHolder);
         } catch (DuplicateKeyException e) {
@@ -79,17 +85,19 @@ public class InvoiceService {
                 VALUES (?, ?, 'invoice.created', 'invoice', ?, JSON_OBJECT('flat_id', ?, 'billing_period', ?, 'total_amount', ?), ?, ?)
                 """, societyId, actorId, invoiceId, req.flat_id(), req.billing_period(), total, requestId, ip);
 
-        return Map.of(
-                "id", invoiceId,
-                "society_id", societyId,
-                "flat_id", req.flat_id(),
-                "billing_period", req.billing_period(),
-                "description", description,
-                "due_date", req.due_date().toString(),
-                "total_amount", total,
-                "paid_amount", BigDecimal.ZERO.setScale(2),
-                "balance_amount", total,
-                "status", "unpaid");
+        Map<String, Object> created = new LinkedHashMap<>();
+        created.put("id", invoiceId);
+        created.put("society_id", societyId);
+        created.put("flat_id", req.flat_id());
+        created.put("billing_period", req.billing_period());
+        created.put("description", description);
+        created.put("due_date", req.due_date().toString());
+        created.put("total_amount", total);
+        created.put("paid_amount", BigDecimal.ZERO.setScale(2));
+        created.put("balance_amount", total);
+        created.put("status", initialStatus);
+        created.put("display_status", total.compareTo(BigDecimal.ZERO) == 0 ? "no_charge" : initialStatus);
+        return created;
     }
 
     /**
@@ -135,11 +143,12 @@ public class InvoiceService {
                 continue;
             }
             BigDecimal amount = ((BigDecimal) flat.get("monthly_maintenance")).setScale(2, RoundingMode.HALF_UP);
+            String rowStatus = amount.compareTo(BigDecimal.ZERO) == 0 ? "paid" : "unpaid";
             jdbc.update("""
                     INSERT INTO invoices (society_id, flat_id, billing_period, description, due_date,
                                           total_amount, paid_amount, balance_amount, status)
-                    VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, 'unpaid')
-                    """, societyId, flatId, req.billing_period(), description, Date.valueOf(req.due_date()), amount, amount);
+                    VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, ?)
+                    """, societyId, flatId, req.billing_period(), description, Date.valueOf(req.due_date()), amount, amount, rowStatus);
             createdCount++;
         }
 
@@ -167,8 +176,13 @@ public class InvoiceService {
         String statusFilter = status == null ? "" : status.trim();
 
         List<Map<String, Object>> items = jdbc.queryForList("""
-                SELECT i.id, i.society_id, i.flat_id, f.unit_number, i.billing_period, i.description,
-                       i.due_date, i.total_amount, i.paid_amount, i.balance_amount, i.status, i.created_at
+                SELECT i.id, i.society_id, i.flat_id, f.unit_number, i.billing_period, i.category, i.title,
+                       i.bill_batch_id, i.description, i.due_date, i.total_amount, i.paid_amount,
+                       i.balance_amount, i.status, i.created_at,
+                       CASE
+                           WHEN i.total_amount = 0.00 AND i.balance_amount = 0.00 AND i.status <> 'cancelled' THEN 'no_charge'
+                           ELSE i.status
+                       END AS display_status
                 FROM invoices i
                 JOIN flats f ON f.id = i.flat_id AND f.society_id = i.society_id
                 WHERE i.society_id = ?
@@ -211,10 +225,11 @@ public class InvoiceService {
                 SELECT COALESCE(SUM(total_amount), 0.00) AS total_billed,
                        COALESCE(SUM(paid_amount), 0.00) AS total_collected,
                        COALESCE(SUM(balance_amount), 0.00) AS total_outstanding,
-                       SUM(CASE WHEN status = 'unpaid' THEN 1 ELSE 0 END) AS unpaid_count,
-                       SUM(CASE WHEN status = 'partially_paid' THEN 1 ELSE 0 END) AS partially_paid_count,
-                       SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) AS paid_count,
-                       SUM(CASE WHEN status = 'overdue' THEN 1 ELSE 0 END) AS overdue_count
+                       SUM(CASE WHEN status = 'unpaid' AND balance_amount > 0.00 THEN 1 ELSE 0 END) AS unpaid_count,
+                       SUM(CASE WHEN status = 'partially_paid' AND balance_amount > 0.00 THEN 1 ELSE 0 END) AS partially_paid_count,
+                       SUM(CASE WHEN status = 'paid' AND total_amount > 0.00 THEN 1 ELSE 0 END) AS paid_count,
+                       SUM(CASE WHEN status = 'overdue' AND balance_amount > 0.00 THEN 1 ELSE 0 END) AS overdue_count,
+                       SUM(CASE WHEN total_amount = 0.00 AND balance_amount = 0.00 THEN 1 ELSE 0 END) AS no_charge_count
                 FROM invoices
                 WHERE society_id = ? AND status <> 'cancelled'
                   AND (? = '' OR billing_period = ?)
@@ -229,6 +244,7 @@ public class InvoiceService {
         metrics.put("partially_paid_count", totals.get("partially_paid_count") == null ? 0 : ((Number) totals.get("partially_paid_count")).longValue());
         metrics.put("paid_count", totals.get("paid_count") == null ? 0 : ((Number) totals.get("paid_count")).longValue());
         metrics.put("overdue_count", totals.get("overdue_count") == null ? 0 : ((Number) totals.get("overdue_count")).longValue());
+        metrics.put("no_charge_count", totals.get("no_charge_count") == null ? 0 : ((Number) totals.get("no_charge_count")).longValue());
 
         return Map.of("society", society, "metrics", metrics);
     }
@@ -295,8 +311,13 @@ public class InvoiceService {
             return List.of();
         }
         return jdbc.queryForList("""
-                SELECT i.id, i.flat_id, f.unit_number, i.billing_period, i.description, i.due_date,
-                       i.total_amount, i.paid_amount, i.balance_amount, i.status, i.created_at
+                SELECT i.id, i.flat_id, f.unit_number, i.billing_period, i.category, i.title,
+                       i.bill_batch_id, i.description, i.due_date, i.total_amount, i.paid_amount,
+                       i.balance_amount, i.status, i.created_at,
+                       CASE
+                           WHEN i.total_amount = 0.00 AND i.balance_amount = 0.00 AND i.status <> 'cancelled' THEN 'no_charge'
+                           ELSE i.status
+                       END AS display_status
                 FROM invoices i
                 JOIN flat_members fm ON fm.flat_id = i.flat_id AND fm.society_id = i.society_id
                 JOIN flats f ON f.id = i.flat_id AND f.society_id = i.society_id
@@ -304,6 +325,260 @@ public class InvoiceService {
                   AND (? IS NULL OR i.flat_id = ?)
                 ORDER BY i.due_date DESC, i.id DESC
                 """, membershipId, societyId, flatId, flatId);
+    }
+
+    @Transactional
+    public Map<String, Object> manualSettleInvoice(
+            long actorId,
+            long societyId,
+            long invoiceId,
+            ManualSettleInvoiceRequest req,
+            String requestId,
+            String ip) {
+        requireSocietyAdmin(actorId, societyId);
+        String cleanIdem = (req.idempotency_key() != null && !req.idempotency_key().isBlank())
+                ? req.idempotency_key().trim()
+                : null;
+        if (cleanIdem != null) {
+            List<Map<String, Object>> existing = jdbc.queryForList("""
+                    SELECT id, invoice_id, flat_id, amount, payment_method, reference_number, reason, created_at
+                    FROM manual_invoice_settlements
+                    WHERE society_id = ? AND idempotency_key = ?
+                    LIMIT 1
+                    """, societyId, cleanIdem);
+            if (!existing.isEmpty()) {
+                Map<String, Object> res = new LinkedHashMap<>(existing.getFirst());
+                res.put("duplicate", true);
+                return res;
+            }
+        }
+
+        List<Map<String, Object>> invRows = jdbc.queryForList("""
+                SELECT id, flat_id, billing_period, total_amount, paid_amount, balance_amount, status
+                FROM invoices
+                WHERE id = ? AND society_id = ?
+                FOR UPDATE
+                """, invoiceId, societyId);
+        if (invRows.isEmpty()) {
+            throw new AuthException(HttpStatus.NOT_FOUND, "INVOICE_NOT_FOUND", "Invoice not found in this society");
+        }
+        Map<String, Object> inv = invRows.getFirst();
+        String currentStatus = (String) inv.get("status");
+        if ("cancelled".equals(currentStatus)) {
+            throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "INVOICE_CANCELLED", "Cannot settle a cancelled invoice");
+        }
+
+        BigDecimal balance = ((BigDecimal) inv.get("balance_amount")).setScale(2, RoundingMode.HALF_UP);
+        if (balance.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new AuthException(HttpStatus.CONFLICT, "NO_AMOUNT_DUE", "No amount due on this invoice");
+        }
+
+        BigDecimal settleAmount = req.amount().setScale(2, RoundingMode.HALF_UP);
+        if (settleAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_AMOUNT", "Settlement amount must be positive");
+        }
+        if (settleAmount.compareTo(balance) > 0) {
+            throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "OVERPAYMENT_NOT_ALLOWED",
+                    "Settlement amount exceeds remaining invoice balance of " + balance);
+        }
+
+        long flatId = ((Number) inv.get("flat_id")).longValue();
+        BigDecimal paid = ((BigDecimal) inv.get("paid_amount")).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal newPaid = paid.add(settleAmount).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal newBalance = balance.subtract(settleAmount).setScale(2, RoundingMode.HALF_UP);
+        String newStatus = newBalance.compareTo(BigDecimal.ZERO) == 0 ? "paid" : "partially_paid";
+
+        jdbc.update("""
+                UPDATE invoices
+                SET paid_amount = ?, balance_amount = ?, status = ?, updated_at = UTC_TIMESTAMP(6)
+                WHERE id = ? AND society_id = ?
+                """, newPaid, newBalance, newStatus, invoiceId, societyId);
+
+        String method = req.payment_method().trim();
+        String ref = req.reference_number().trim();
+        String reason = req.reason().trim();
+
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        try {
+            jdbc.update(conn -> {
+                PreparedStatement ps = conn.prepareStatement("""
+                        INSERT INTO manual_invoice_settlements
+                            (society_id, invoice_id, flat_id, settled_by, amount, payment_method, reference_number, reason, idempotency_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, new String[]{"id"});
+                ps.setLong(1, societyId);
+                ps.setLong(2, invoiceId);
+                ps.setLong(3, flatId);
+                ps.setLong(4, actorId);
+                ps.setBigDecimal(5, settleAmount);
+                ps.setString(6, method);
+                ps.setString(7, ref);
+                ps.setString(8, reason);
+                if (cleanIdem != null) ps.setString(9, cleanIdem);
+                else ps.setNull(9, java.sql.Types.VARCHAR);
+                return ps;
+            }, keyHolder);
+        } catch (DuplicateKeyException e) {
+            throw new AuthException(HttpStatus.CONFLICT, "DUPLICATE_SETTLEMENT", "This settlement request has already been recorded");
+        }
+        long settlementId = keyHolder.getKey().longValue();
+
+        jdbc.update("""
+                INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, request_id, ip_address)
+                VALUES (?, ?, 'invoice.manually_settled', 'invoice', ?,
+                        JSON_OBJECT('settlement_id', ?, 'flat_id', ?, 'amount', ?, 'payment_method', ?, 'reference_number', ?, 'reason', ?, 'new_status', ?),
+                        ?, ?)
+                """, societyId, actorId, invoiceId, settlementId, flatId, settleAmount, method, ref, reason, newStatus, requestId, ip);
+
+        return Map.of(
+                "settlement_id", settlementId,
+                "invoice_id", invoiceId,
+                "flat_id", flatId,
+                "amount", settleAmount,
+                "payment_method", method,
+                "reference_number", ref,
+                "reason", reason,
+                "paid_amount", newPaid,
+                "balance_amount", newBalance,
+                "status", newStatus);
+    }
+
+    public Map<String, Object> previewBill(long actorId, long societyId, PreviewBillRequest req) {
+        requireSocietyAdmin(actorId, societyId);
+        List<Map<String, Object>> targets = resolveBillTargetFlats(societyId, req.applicability(), req.flat_id(), false);
+        BigDecimal amount = req.amount().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal totalAmount = amount.multiply(BigDecimal.valueOf(targets.size())).setScale(2, RoundingMode.HALF_UP);
+        return Map.of(
+                "title", req.title().trim(),
+                "category", req.category().trim().toLowerCase(),
+                "amount_per_flat", amount,
+                "due_date", req.due_date().toString(),
+                "applicability", req.applicability(),
+                "affected_flats_count", targets.size(),
+                "total_amount", totalAmount,
+                "flats", targets);
+    }
+
+    @Transactional
+    public Map<String, Object> createBill(long actorId, long societyId, CreateBillRequest req,
+                                          String requestId, String ip) {
+        requireSocietyAdmin(actorId, societyId);
+        String idemKey = (req.idempotency_key() != null && !req.idempotency_key().isBlank())
+                ? req.idempotency_key().trim()
+                : java.util.UUID.randomUUID().toString();
+
+        List<Map<String, Object>> existing = jdbc.queryForList("""
+                SELECT id, title, category, amount, due_date, applicability, target_flat_id, flats_billed_count, created_at
+                FROM bill_batches
+                WHERE society_id = ? AND idempotency_key = ?
+                LIMIT 1
+                """, societyId, idemKey);
+        if (!existing.isEmpty()) {
+            Map<String, Object> res = new LinkedHashMap<>(existing.getFirst());
+            res.put("duplicate", true);
+            return res;
+        }
+
+        List<Map<String, Object>> targets = resolveBillTargetFlats(societyId, req.applicability(), req.flat_id(), true);
+        if (targets.isEmpty()) {
+            throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "NO_ACTIVE_FLATS", "No active flats found to bill");
+        }
+
+        BigDecimal amount = req.amount().setScale(2, RoundingMode.HALF_UP);
+        String title = req.title().trim();
+        String category = req.category().trim().toLowerCase();
+        String description = (req.description() != null && !req.description().isBlank())
+                ? req.description().trim()
+                : title;
+
+        KeyHolder batchKey = new GeneratedKeyHolder();
+        try {
+            jdbc.update(conn -> {
+                PreparedStatement ps = conn.prepareStatement("""
+                        INSERT INTO bill_batches
+                            (society_id, title, category, description, amount, due_date, applicability,
+                             target_flat_id, idempotency_key, flats_billed_count, created_by)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, new String[]{"id"});
+                ps.setLong(1, societyId);
+                ps.setString(2, title);
+                ps.setString(3, category);
+                ps.setString(4, description);
+                ps.setBigDecimal(5, amount);
+                ps.setDate(6, Date.valueOf(req.due_date()));
+                ps.setString(7, req.applicability());
+                if ("single_flat".equals(req.applicability()) && req.flat_id() != null) {
+                    ps.setLong(8, req.flat_id());
+                } else {
+                    ps.setNull(8, java.sql.Types.BIGINT);
+                }
+                ps.setString(9, idemKey);
+                ps.setInt(10, targets.size());
+                ps.setLong(11, actorId);
+                return ps;
+            }, batchKey);
+        } catch (DuplicateKeyException dup) {
+            throw new AuthException(HttpStatus.CONFLICT, "DUPLICATE_BILL", "This bill creation request was already processed");
+        }
+        long batchId = batchKey.getKey().longValue();
+        String billingPeriodCode = "BILL-" + batchId;
+
+        for (Map<String, Object> flat : targets) {
+            long flatId = ((Number) flat.get("flat_id")).longValue();
+            jdbc.update("""
+                    INSERT INTO invoices
+                        (society_id, flat_id, billing_period, category, title, bill_batch_id,
+                         description, due_date, total_amount, paid_amount, balance_amount, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, 'unpaid')
+                    """, societyId, flatId, billingPeriodCode, category, title, batchId,
+                    description, Date.valueOf(req.due_date()), amount, amount);
+        }
+
+        BigDecimal totalAmount = amount.multiply(BigDecimal.valueOf(targets.size())).setScale(2, RoundingMode.HALF_UP);
+        jdbc.update("""
+                INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, request_id, ip_address)
+                VALUES (?, ?, 'bill.created', 'bill_batch', ?,
+                        JSON_OBJECT('title', ?, 'category', ?, 'applicability', ?, 'flats_billed', ?, 'total_amount', ?),
+                        ?, ?)
+                """, societyId, actorId, batchId, title, category, req.applicability(), targets.size(), totalAmount, requestId, ip);
+
+        return Map.of(
+                "bill_batch_id", batchId,
+                "society_id", societyId,
+                "billing_period", billingPeriodCode,
+                "title", title,
+                "category", category,
+                "amount_per_flat", amount,
+                "total_amount", totalAmount,
+                "due_date", req.due_date().toString(),
+                "applicability", req.applicability(),
+                "flats_billed_count", targets.size());
+    }
+
+    private List<Map<String, Object>> resolveBillTargetFlats(long societyId, String applicability, Long flatId, boolean lock) {
+        String lockClause = lock ? " FOR UPDATE" : "";
+        if ("single_flat".equals(applicability)) {
+            if (flatId == null) {
+                throw new AuthException(HttpStatus.BAD_REQUEST, "FLAT_REQUIRED", "flat_id is required when applicability is single_flat");
+            }
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT f.id AS flat_id, f.unit_number, b.name AS building_name
+                    FROM flats f
+                    LEFT JOIN buildings b ON b.id = f.building_id AND b.society_id = f.society_id
+                    WHERE f.id = ? AND f.society_id = ? AND f.active = TRUE
+                    """ + lockClause, flatId, societyId);
+            if (rows.isEmpty()) {
+                throw new AuthException(HttpStatus.NOT_FOUND, "FLAT_NOT_FOUND", "Active flat not found in this society");
+            }
+            return rows;
+        }
+        return jdbc.queryForList("""
+                SELECT f.id AS flat_id, f.unit_number, b.name AS building_name
+                FROM flats f
+                LEFT JOIN buildings b ON b.id = f.building_id AND b.society_id = f.society_id
+                WHERE f.society_id = ? AND f.active = TRUE
+                ORDER BY f.unit_number ASC
+                """ + lockClause, societyId);
     }
 
     private Map<String, Object> findActiveSociety(long societyId) {
