@@ -214,7 +214,7 @@ export default function PearlSocietyHome() {
         setAccessToken(null);
         setUser(null);
       } finally {
-        await new Promise((resolve) => window.setTimeout(resolve, 680));
+        await new Promise((resolve) => window.setTimeout(resolve, 3680));
         setBooting(false);
       }
     })();
