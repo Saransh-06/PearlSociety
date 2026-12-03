@@ -264,4 +264,28 @@ class ReconciliationServiceTest {
         verify(jdbc, never()).update(contains("UPDATE invoices"), any(Object[].class));
         verify(jdbc, never()).update(contains("INSERT INTO admin_decisions"), any(Object[].class));
     }
+
+    @Test
+    void evaluate_unconfirmedBankTransaction_routesToPendingReview() {
+        ReconciliationService service = new ReconciliationService(jdbc);
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        when(jdbc.queryForObject(contains("FROM ledger_entries"), eq(Integer.class), eq(1L), eq("TXN12345678")))
+                .thenReturn(0);
+        when(jdbc.queryForObject(contains("FROM payment_submissions"), eq(Integer.class), eq(1L), eq("TXN12345678"), eq(21L)))
+                .thenReturn(0);
+        when(jdbc.queryForList(contains("FROM bank_transactions"), eq(1L), eq("TXN12345678")))
+                .thenReturn(List.of(Map.of(
+                        "id", 5L, "amount", new BigDecimal("3000.00"),
+                        "transaction_date", Date.valueOf(today), "is_consumed", false, "is_confirmed", false)));
+
+        ExtractionResult ext = new ExtractionResult(
+                new BigDecimal("3000.00"), "TXN12345678", today, null,
+                null, null, null, Map.of("overall", 0.95), List.of(), null);
+
+        EvaluationResult res = service.evaluate(1L, 21L, ExtractionOutcome.ok(ext));
+
+        assertEquals("pending_review", res.status());
+        assertEquals("STATEMENT_UNCONFIRMED", res.decisionCase());
+        assertNull(res.matchedBankTxId());
+    }
 }

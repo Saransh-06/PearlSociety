@@ -27,7 +27,23 @@ public interface PaymentExtractor {
             String displayedStatus,
             Map<String, Double> confidence,
             List<String> missingFields,
-            String rawResponseJson) {}
+            String rawResponseJson,
+            String paymentApp) {
+        public ExtractionResult(
+                BigDecimal amount,
+                String utr,
+                LocalDate transactionDate,
+                LocalTime transactionTime,
+                String recipient,
+                String payerName,
+                String displayedStatus,
+                Map<String, Double> confidence,
+                List<String> missingFields,
+                String rawResponseJson) {
+            this(amount, utr, transactionDate, transactionTime, recipient, payerName,
+                    displayedStatus, confidence, missingFields, rawResponseJson, null);
+        }
+    }
 
     record ExtractionOutcome(boolean success, ExtractionResult result, String failureReason) {
         public static ExtractionOutcome ok(ExtractionResult result) {

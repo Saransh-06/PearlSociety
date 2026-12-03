@@ -150,15 +150,17 @@ export function PearlLoadingScreen() {
       <main className="ps-main">
         <Hero />
 
-        <div className="ps-copy">
-          <h1>A more organised society</h1>
-          <p>Getting your society ready…</p>
-        </div>
+        <div className="ps-content">
+          <div className="ps-copy">
+            <h1>A more organised society</h1>
+            <p>Getting your society ready…</p>
+          </div>
 
-        <div className="ps-status-pill">
-          <Ring />
-          <div className="ps-status-text">
-            <Status />
+          <div className="ps-status-pill">
+            <Ring />
+            <div className="ps-status-text">
+              <Status />
+            </div>
           </div>
         </div>
       </main>

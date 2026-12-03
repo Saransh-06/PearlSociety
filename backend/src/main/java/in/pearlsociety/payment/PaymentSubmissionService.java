@@ -243,6 +243,7 @@ public class PaymentSubmissionService {
             extMap.put("transaction_time", extracted.transactionTime() != null ? extracted.transactionTime().toString() : null);
             extMap.put("recipient", extracted.recipient());
             extMap.put("payer_name", extracted.payerName());
+            extMap.put("payment_app", extracted.paymentApp());
             extMap.put("displayed_status", extracted.displayedStatus());
             extMap.put("confidence", extracted.confidence());
             extMap.put("missing_fields", extracted.missingFields());
@@ -294,6 +295,7 @@ public class PaymentSubmissionService {
                     extracted_recipient = ?,
                     extracted_payer = ?,
                     extracted_displayed_status = ?,
+                    extracted_payment_app = ?,
                     ai_confidence = CAST(? AS JSON),
                     ai_raw_response = NULL,
                     gemini_model = ?,
@@ -310,6 +312,7 @@ public class PaymentSubmissionService {
                 ext.recipient(),
                 ext.payerName(),
                 ext.displayedStatus(),
+                ext.paymentApp(),
                 confJson,
                 model,
                 submissionId,
@@ -394,7 +397,7 @@ public class PaymentSubmissionService {
         }
 
         List<Map<String, Object>> bankRows = jdbc.queryForList("""
-                SELECT id, normalized_utr, amount, transaction_date, is_consumed
+                SELECT id, normalized_utr, amount, transaction_date, is_consumed, is_confirmed
                 FROM bank_transactions
                 WHERE id = ? AND society_id = ?
                 FOR UPDATE
@@ -404,6 +407,10 @@ public class PaymentSubmissionService {
                     "Bank transaction not found in this society");
         }
         Map<String, Object> bankTx = bankRows.getFirst();
+        if (Boolean.FALSE.equals(bankTx.get("is_confirmed"))) {
+            throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "UNCONFIRMED_BANK_TX",
+                    "Bank statement import must be reviewed and confirmed before approving against this transaction");
+        }
         if (Boolean.TRUE.equals(bankTx.get("is_consumed"))) {
             throw new AuthException(HttpStatus.CONFLICT, "BANK_TX_CONSUMED",
                     "Bank transaction has already been consumed by another ledger entry");
@@ -923,7 +930,9 @@ public class PaymentSubmissionService {
         List<Map<String, Object>> items = jdbc.queryForList("""
                 SELECT ps.id, ps.flat_id, f.unit_number, ps.user_id, u.full_name AS resident_name,
                        ps.extracted_amount, ps.extracted_utr, ps.extracted_normalized_utr, ps.extracted_date,
-                       ps.status, ps.review_notes, ps.matched_bank_tx_id, ps.created_at
+                       ps.extracted_time, ps.extracted_recipient, ps.extracted_payer, ps.extracted_displayed_status,
+                       ps.extracted_payment_app, ps.ai_confidence, ps.gemini_model, ps.ai_processing_status,
+                       ps.ai_error_message, ps.status, ps.review_notes, ps.matched_bank_tx_id, ps.created_at
                 FROM payment_submissions ps
                 JOIN flats f ON f.id = ps.flat_id AND f.society_id = ps.society_id
                 JOIN users u ON u.id = ps.user_id

@@ -261,8 +261,8 @@ To bootstrap the initial `admin` for a newly created society:
 
 ## 5. Gemini AI Extraction & Bank Statement Limitations
 
-- **Gemini Configuration**: Set `GEMINI_API_KEY` (via Google Secret Manager in Cloud Run), `GEMINI_MODEL` (default `gemini-1.5-flash`), and `GEMINI_ENDPOINT`. If `GEMINI_API_KEY` is unset or Gemini fails/times out, the backend routes the submission to `pending_review` without fabricating data.
-- **Gemini Configuration**: Set `GEMINI_API_KEY` (via Google Secret Manager in Cloud Run; sent in `x-goog-api-key` header, never in URL query strings), `GEMINI_MODEL` (default `gemini-1.5-flash`), `GEMINI_ENDPOINT`, `GEMINI_TIMEOUT_SECONDS` (default `25`), `GEMINI_MAX_RETRIES` (default `2`), and `GEMINI_RATE_LIMIT_PER_MINUTE` (default `30`). If `GEMINI_API_KEY` is unset or Gemini fails/times out, the backend routes the submission to `pending_review` without fabricating data.
+- **Gemini Configuration**: Set `GEMINI_API_KEY` (via Google Secret Manager in Cloud Run), `GEMINI_MODEL` (default `gemini-2.5-flash`), and `GEMINI_ENDPOINT`. If `GEMINI_API_KEY` is unset or Gemini fails/times out, the backend routes the submission to `pending_review` without fabricating data.
+- **Gemini Configuration**: Set `GEMINI_API_KEY` (via Google Secret Manager in Cloud Run; sent in `x-goog-api-key` header, never in URL query strings), `GEMINI_MODEL` (default `gemini-2.5-flash`), `GEMINI_ENDPOINT`, `GEMINI_TIMEOUT_SECONDS` (default `25`), `GEMINI_MAX_RETRIES` (default `2`), and `GEMINI_RATE_LIMIT_PER_MINUTE` (default `30`). If `GEMINI_API_KEY` is unset or Gemini fails/times out, the backend routes the submission to `pending_review` without fabricating data.
 - **Bank Statement Import (CSV & PDF)**:
   - Max file size **10 MB**. Only clearly identified **credit** transactions are imported; debits/withdrawals are skipped, and ambiguous rows are flagged in `parse_warnings` without guessing.
   - Max file size **10 MB**. Only clearly identified **credit** transactions are imported; debits/withdrawals are skipped, and ambiguous rows (including multi-UTR PDF lines) are flagged in `parse_warnings` without guessing.
@@ -307,7 +307,7 @@ Configure these environment variables in the Render service dashboard (never com
 - **TiDB Cloud**: `DB_HOST`, `DB_PORT=4000`, `DB_NAME=pearl_society`, `DB_USER`, `DB_PASSWORD`
 - **Brevo**: `MAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (verified in Brevo), `BREVO_SENDER_NAME=Pearl Society`
 - **Cloudflare R2**: `PROOF_STORAGE_PROVIDER=r2`, `R2_ENDPOINT` (or `R2_ACCOUNT_ID`), `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_REGION=auto`
-- **Gemini AI**: `GEMINI_EXTRACTION_ENABLED=false` (set `true` only after confirming terms/billing), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-1.5-flash`, `GEMINI_TIMEOUT_SECONDS=25`, `GEMINI_MAX_RETRIES=2`, `GEMINI_RATE_LIMIT_PER_MINUTE=30`
+- **Gemini AI**: `GEMINI_EXTRACTION_ENABLED=false` (set `true` only after confirming terms/billing), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-2.5-flash`, `GEMINI_TIMEOUT_SECONDS=25`, `GEMINI_MAX_RETRIES=2`, `GEMINI_RATE_LIMIT_PER_MINUTE=30`
 
 ### 7.3 TiDB Cloud Networking
 - In TiDB Cloud Console -> Cluster -> **Networking / IP Access List**, add Render's outbound IP addresses (available in the Render service's **Outbound IPs** panel) or temporary CIDR during setup, and enforce TLS (`sslMode=VERIFY_IDENTITY`).

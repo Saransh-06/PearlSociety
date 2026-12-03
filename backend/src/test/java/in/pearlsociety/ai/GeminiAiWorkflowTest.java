@@ -227,4 +227,29 @@ class GeminiAiWorkflowTest {
         assertFalse(outcome.success());
         verifyNoInteractions(http);
     }
+
+    @Test
+    void geminiPaymentExtractor_extractsPayerRecipientTimeAndPaymentApp() {
+        GeminiPaymentExtractor extractor = new GeminiPaymentExtractor(
+                mapper, mock(HttpClient.class), "test-key", "gemini-1.5-flash", "https://example.test");
+
+        ExtractionOutcome outcome = extractor.parseStructuredJson("""
+                {
+                  "amount": "3250.00",
+                  "utr": "UPI412345678901",
+                  "transaction_date": "2026-12-01",
+                  "transaction_time": "14:22",
+                  "payer_name": "Rohan Mehta",
+                  "recipient": "Pearl Society",
+                  "payment_app": "Google Pay",
+                  "confidence": "high"
+                }
+                """);
+
+        assertTrue(outcome.success());
+        assertEquals("Google Pay", outcome.result().paymentApp());
+        assertEquals("Rohan Mehta", outcome.result().payerName());
+        assertEquals("Pearl Society", outcome.result().recipient());
+        assertEquals(java.time.LocalTime.of(14, 22), outcome.result().transactionTime());
+    }
 }

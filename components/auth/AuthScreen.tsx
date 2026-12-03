@@ -11,11 +11,10 @@ import {
   User,
   Lock,
   Building2,
-  FileCheck2,
-  Landmark,
-  Receipt,
-  CircleCheck,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
+import { PearlLoginCharacter, CharacterLookTarget } from './PearlLoginCharacter';
 import {
   ApiError,
   AuthSessionResponse,
@@ -55,6 +54,9 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
   const [loadingDirectory, setLoadingDirectory] = useState(false);
 
   const [password, setPassword] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [passwordFocused, setPasswordFocused] = useState(false);
+  const [lookTarget, setLookTarget] = useState<CharacterLookTarget>('idle');
   const [adminResetMode, setAdminResetMode] = useState<'none' | 'request' | 'confirm'>('none');
   const [resetOtp, setResetOtp] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
@@ -118,6 +120,9 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
     setStep('form');
     setOtp('');
     setPassword('');
+    setPasswordVisible(false);
+    setPasswordFocused(false);
+    setLookTarget('idle');
     setAdminResetMode('none');
     setResetOtp('');
     setResetNewPassword('');
@@ -248,73 +253,33 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
     }
   };
 
-  const handleScenePointerMove = (event: React.PointerEvent<HTMLElement>) => {
-    if (event.pointerType !== 'mouse' || window.matchMedia('(max-width: 640px), (pointer: coarse), (prefers-reduced-motion: reduce)').matches) return;
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - bounds.left) / bounds.width - 0.5;
-    const y = (event.clientY - bounds.top) / bounds.height - 0.5;
-    event.currentTarget.style.setProperty('--scene-rotate-y', `${(x * 3).toFixed(2)}deg`);
-    event.currentTarget.style.setProperty('--scene-rotate-x', `${(-y * 2).toFixed(2)}deg`);
-  };
-
-  const resetScenePointer = (event: React.PointerEvent<HTMLElement>) => {
-    event.currentTarget.style.setProperty('--scene-rotate-y', '0deg');
-    event.currentTarget.style.setProperty('--scene-rotate-x', '0deg');
-  };
-
   return (
     <main className="auth-experience min-h-screen overflow-hidden px-4 py-5 sm:px-7 lg:px-10">
-      <div className="auth-shell mx-auto grid min-h-[calc(100svh-2.5rem)] w-full max-w-[1480px] grid-cols-1 gap-7 lg:grid-cols-[minmax(0,1.1fr)_minmax(460px,.9fr)] lg:items-center lg:gap-12">
-        {/* Welcome Hero */}
-        <section className="auth-hero relative flex min-h-[360px] flex-col justify-center gap-5 lg:min-h-[720px] lg:gap-7">
-          <div className="auth-brand inline-block">
+      <div className="auth-shell mx-auto grid min-h-[calc(100svh-2.5rem)] w-full max-w-[1360px] grid-cols-1 gap-7 lg:grid-cols-[minmax(0,1fr)_minmax(440px,.88fr)] lg:items-center lg:gap-12">
+        {/* Welcome Hero matching PearlLoadingScreen */}
+        <section className="auth-hero relative flex flex-col justify-center gap-5 lg:gap-6">
+          <div className="auth-brand">
             <img src="/assets/pearl-society-icon.svg" alt="" aria-hidden="true" className="auth-brand-icon pearl-logo-drop" />
             <span className="auth-wordmark" aria-label="Pearl Society">PEARL <b>SOCIETY</b></span>
+            <span className="auth-brand-pill">Secure and organised</span>
           </div>
 
-          <div className="auth-copy relative z-10 max-w-2xl space-y-4">
-            <h1 className="text-4xl font-extrabold tracking-[-0.055em] text-slate-950 sm:text-5xl xl:text-[4.25rem] xl:leading-[1.04]">
+          <div className="auth-copy relative z-10 max-w-xl space-y-3">
+            <h1 className="auth-display-title">
               Society payments <span className="auth-title-accent">&amp; records</span>
             </h1>
-            <p className="max-w-xl text-sm leading-7 text-slate-600 sm:text-base">
-              Sign in to view maintenance dues, payment status, and society financial records.
+            <p className="auth-subtitle">
+              Sign in to view maintenance dues, upload payment proofs, and track verified society records.
             </p>
           </div>
 
-          <div className="auth-scene" onPointerMove={handleScenePointerMove} onPointerLeave={resetScenePointer} aria-label="Illustration of a society payment being matched, approved, and settled" role="img">
-            <div className="scene-halo" />
-            <div className="scene-orbit orbit-one" />
-            <div className="scene-orbit orbit-two" />
-            <div className="scene-building">
-              <div className="building-roof" />
-              <div className="building-topline"><span /> <span /> <span /></div>
-              <div className="building-body">
-                <div className="building-window-row"><i/><i/><i/><i/></div>
-                <div className="building-window-row"><i/><i/><i/><i/></div>
-                <div className="building-window-row"><i/><i/><i/><i/></div>
-                <div className="building-window-row"><i/><i/><i/><i/></div>
-              </div>
-              <div className="building-base"><span>PEARL RESIDENCES</span><b /></div>
-              <div className="scene-ground" />
-            </div>
-            <div className="scene-payment glass-card">
-              <div className="scene-card-head"><span className="scene-icon payment-icon"><Receipt /></span><span className="scene-pill">PAYMENT PROOF</span></div>
-              <strong>₹ 3,000.00</strong><small>UPI transfer ·•• 4821</small>
-              <div className="scene-card-rule" /><div className="scene-utr"><span>UTR MATCH</span><b><CircleCheck /> Verified</b></div>
-            </div>
-            <div className="scene-bank glass-card">
-              <div className="scene-card-head"><span className="scene-icon bank-icon"><Landmark /></span><span className="scene-dots">•••</span></div>
-              <small>STATEMENT ENTRY</small><strong>₹ 3,000.00</strong><div className="bank-row"><span>Transfer received</span><b>Matched</b></div>
-            </div>
-            <div className="scene-settlement"><span className="settlement-check"><CircleCheck /></span><span><b>Ledger settled</b><small>Admin approved</small></span></div>
-            <div className="scene-link link-payment"><span /><i /></div>
-            <div className="scene-link link-bank"><span /><i /></div>
-            <div className="scene-link link-ledger"><span /><i /></div>
-          </div>
-
-          <div className="auth-process" aria-label="Payment verification steps">
-            <div><span>01</span><b>Resident submits</b></div><i/><div><span>02</span><b>Bank match</b></div><i/><div><span>03</span><b>Admin approves</b></div><i/><div><span>04</span><b>Ledger settles</b></div>
-          </div>
+          <PearlLoginCharacter
+            portal={roleChoice}
+            lookTarget={lookTarget}
+            passwordFocused={passwordFocused}
+            passwordVisible={passwordVisible}
+            emailLength={email.length}
+          />
         </section>
 
         {/* Authentication Panel */}
@@ -339,14 +304,16 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
             )}
 
             {/* Portal Selector */}
-            <div role="tablist" aria-label="Portal selection" className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1.5 text-xs font-bold">
+            <div role="tablist" aria-label="Portal selection" className="grid grid-cols-2 gap-2 rounded-2xl bg-[#efe9da] p-1.5 text-xs font-bold">
               <button
                 type="button"
                 role="tab"
                 aria-selected={roleChoice === 'resident'}
                 onClick={() => resetFlow('resident', 'login')}
-                className={`flex items-center justify-center space-x-1.5 rounded-xl py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
-                  roleChoice === 'resident' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`flex items-center justify-center space-x-1.5 rounded-xl py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2f5b4d] ${
+                  roleChoice === 'resident'
+                    ? 'bg-[#2f5b4d] text-[#fdfbf6] shadow-xs'
+                    : 'text-[#1d3a33]/75 hover:text-[#1d3a33]'
                 }`}
               >
                 <User className="h-4 w-4" />
@@ -357,8 +324,10 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                 role="tab"
                 aria-selected={roleChoice === 'admin'}
                 onClick={() => resetFlow('admin')}
-                className={`flex items-center justify-center space-x-1.5 rounded-xl py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                  roleChoice === 'admin' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`flex items-center justify-center space-x-1.5 rounded-xl py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d3a33] ${
+                  roleChoice === 'admin'
+                    ? 'bg-[#142a25] text-[#d9c9a0] shadow-xs'
+                    : 'text-[#1d3a33]/75 hover:text-[#1d3a33]'
                 }`}
               >
                 <ShieldCheck className="h-4 w-4" />
@@ -463,9 +432,11 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                       type="email"
                       required
                       value={email}
+                      onFocus={() => setLookTarget('email')}
+                      onBlur={() => setLookTarget('idle')}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@example.com"
-                      className="w-full rounded-xl border border-slate-300 pl-9 pr-3 py-2 text-sm focus:border-sky-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                      className="w-full rounded-xl border border-[#d6cfc0] bg-white pl-9 pr-3 py-2 text-sm text-[#142a25] focus:border-[#2f5b4d] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2f5b4d]"
                     />
                   </div>
                 </div>
@@ -493,13 +464,31 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                       <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
                       <input
                         id="admin-password"
-                        type="password"
+                        type={passwordVisible ? 'text' : 'password'}
                         required
                         value={password}
+                        onFocus={() => {
+                          setPasswordFocused(true);
+                          setLookTarget('password');
+                        }}
+                        onBlur={() => {
+                          setPasswordFocused(false);
+                          setLookTarget('idle');
+                        }}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Enter admin password"
-                        className="w-full rounded-xl border border-slate-300 pl-9 pr-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                        className="w-full rounded-xl border border-[#d6cfc0] bg-white pl-9 pr-10 py-2 text-sm text-[#142a25] focus:border-[#1d3a33] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1d3a33]"
                       />
+                      <button
+                        type="button"
+                        aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+                        aria-pressed={passwordVisible}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setPasswordVisible((v) => !v)}
+                        className="absolute right-2.5 top-2 rounded-md p-1 text-slate-500 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d3a33]"
+                      >
+                        {passwordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
                     </div>
                   </div>
                 )}
@@ -648,10 +637,10 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                 <button
                   type="submit"
                   disabled={loading || ((roleChoice === 'admin' || residentMode === 'signup') && !selectedSocietyId)}
-                  className={`w-full flex items-center justify-center space-x-2 rounded-xl py-2.5 text-sm font-bold text-white disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+                  className={`w-full flex items-center justify-center space-x-2 rounded-xl py-2.5 text-sm font-bold text-[#fdfbf6] disabled:opacity-50 transition active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
                     roleChoice === 'admin'
-                      ? 'bg-indigo-600 hover:bg-indigo-700 focus-visible:ring-indigo-600'
-                      : 'bg-sky-600 hover:bg-sky-700 focus-visible:ring-sky-600'
+                      ? 'bg-[#142a25] hover:bg-[#1d3a33] focus-visible:ring-[#142a25]'
+                      : 'bg-[#2f5b4d] hover:bg-[#1d3a33] focus-visible:ring-[#2f5b4d]'
                   }`}
                 >
                   {loading && <RefreshCw className="h-4 w-4 animate-spin" />}
@@ -684,9 +673,11 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                       maxLength={6}
                       required
                       value={otp}
+                      onFocus={() => setLookTarget('otp')}
+                      onBlur={() => setLookTarget('idle')}
                       onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="123456"
-                      className="w-full rounded-xl border border-slate-300 pl-9 pr-3 py-2 text-sm font-mono tracking-widest focus:border-sky-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                      className="w-full rounded-xl border border-[#d6cfc0] bg-white pl-9 pr-3 py-2 text-sm font-mono tracking-widest text-[#142a25] focus:border-[#2f5b4d] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2f5b4d]"
                     />
                   </div>
                 </div>
@@ -694,10 +685,10 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                 <button
                   type="submit"
                   disabled={loading || otp.length !== 6}
-                  className={`w-full flex items-center justify-center space-x-2 rounded-xl py-2.5 text-sm font-bold text-white disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+                  className={`w-full flex items-center justify-center space-x-2 rounded-xl py-2.5 text-sm font-bold text-[#fdfbf6] disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
                     roleChoice === 'admin'
-                      ? 'bg-indigo-600 hover:bg-indigo-700 focus-visible:ring-indigo-600'
-                      : 'bg-sky-600 hover:bg-sky-700 focus-visible:ring-sky-600'
+                      ? 'bg-[#142a25] hover:bg-[#1d3a33] focus-visible:ring-[#142a25]'
+                      : 'bg-[#2f5b4d] hover:bg-[#1d3a33] focus-visible:ring-[#2f5b4d]'
                   }`}
                 >
                   {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}

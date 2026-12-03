@@ -138,7 +138,7 @@ public class ReconciliationService {
         }
 
         List<Map<String, Object>> bankRows = jdbc.queryForList("""
-                SELECT id, amount, transaction_date, is_consumed
+                SELECT id, amount, transaction_date, is_consumed, is_confirmed
                 FROM bank_transactions
                 WHERE society_id = ? AND normalized_utr = ?
                 LIMIT 2
@@ -146,7 +146,7 @@ public class ReconciliationService {
 
         if (bankRows.isEmpty()) {
             return new EvaluationResult("pending_review", "UTR_NOT_FOUND",
-                    "UTR " + normalizedUtr + " not found in imported bank transactions", null);
+                    "UTR " + normalizedUtr + " not found in confirmed bank transactions", null);
         }
         if (bankRows.size() > 1) {
             return new EvaluationResult("pending_review", "MULTIPLE_BANK_MATCHES",
@@ -154,6 +154,10 @@ public class ReconciliationService {
         }
 
         Map<String, Object> bankTx = bankRows.getFirst();
+        if (Boolean.FALSE.equals(bankTx.get("is_confirmed"))) {
+            return new EvaluationResult("pending_review", "STATEMENT_UNCONFIRMED",
+                    "Matching bank row exists in an unconfirmed statement import; confirm the statement import first", null);
+        }
         if (Boolean.TRUE.equals(bankTx.get("is_consumed"))) {
             return new EvaluationResult("duplicate", "BANK_TX_ALREADY_CONSUMED",
                     "Bank transaction for UTR " + normalizedUtr + " is already consumed", null);
@@ -375,6 +379,7 @@ public class ReconciliationService {
                        bt.payer_name, bt.is_consumed
                 FROM bank_transactions bt
                 WHERE bt.society_id = ?
+                  AND bt.is_confirmed = TRUE
                   AND bt.is_consumed = FALSE
                   AND NOT EXISTS (
                       SELECT 1 FROM admin_approval_requests ar

@@ -117,8 +117,6 @@ class BankImportAndMatchingWorkflowTest {
         when(jdbc.queryForObject(contains("FROM bank_transactions WHERE society_id = ? AND normalized_utr = ?"),
                 eq(Integer.class), eq(10L), eq("TXN12345678")))
                 .thenReturn(1);
-        when(reconciliationService.reconcileSocietyAfterImport(10L, 88L))
-                .thenReturn(new ReconciliationBatchResult(0, 0, 0, List.of()));
 
         MockMultipartFile csv = new MockMultipartFile(
                 "file", "stmt.csv", "text/csv", "Date,UTR,Credit\n2026-11-20,TXN12345678,3000.00\n".getBytes(StandardCharsets.UTF_8));
@@ -127,7 +125,43 @@ class BankImportAndMatchingWorkflowTest {
 
         assertEquals(0, result.get("transactions_imported"));
         assertEquals(1, result.get("duplicates_skipped"));
+        assertEquals(true, result.get("awaiting_confirmation"));
         assertEquals("completed", result.get("import_status"));
+        verifyNoInteractions(reconciliationService);
+    }
+
+    @Test
+    void confirmImport_marksRowsConfirmedAndRunsReconciliationWithoutCreditingLedger() {
+        when(jdbc.queryForObject(contains("sm.role IN ('admin', 'treasurer')"), eq(Integer.class), eq(1L), eq(10L)))
+                .thenReturn(1);
+        when(jdbc.queryForList(contains("FROM bank_statement_imports"), eq(88L), eq(10L)))
+                .thenReturn(List.of(Map.of("id", 88L, "import_status", "completed")));
+        when(reconciliationService.reconcileSocietyAfterImport(10L, 88L))
+                .thenReturn(new ReconciliationBatchResult(1, 0, 0, List.of()));
+
+        Map<String, Object> res = service.confirmImport(1L, 10L, 88L, "req-c1", "127.0.0.1");
+
+        assertEquals(true, res.get("confirmed"));
+        assertEquals(1, res.get("newly_matched_submissions"));
+        verify(jdbc).update(contains("SET is_confirmed = TRUE"), eq(10L), eq(88L));
+        verify(jdbc, never()).update(contains("INSERT INTO ledger_entries"), any(Object[].class));
+    }
+
+    @Test
+    void updateBankTransaction_consumedRow_throwsConflict() {
+        when(jdbc.queryForObject(contains("sm.role IN ('admin', 'treasurer')"), eq(Integer.class), eq(1L), eq(10L)))
+                .thenReturn(1);
+        when(jdbc.queryForList(contains("FROM bank_transactions"), eq(55L), eq(10L)))
+                .thenReturn(List.of(Map.of(
+                        "id", 55L, "import_id", 88L, "normalized_utr", "TXN12345678",
+                        "raw_utr", "TXN12345678", "amount", new java.math.BigDecimal("3000.00"),
+                        "transaction_date", java.sql.Date.valueOf("2026-11-20"),
+                        "is_consumed", true)));
+
+        AuthException ex = assertThrows(AuthException.class, () -> service.updateBankTransaction(
+                1L, 10L, 55L, "TXN99999999", null, null, null, "req-u1", "127.0.0.1"));
+        assertEquals(HttpStatus.CONFLICT, ex.status());
+        assertEquals("BANK_TX_CONSUMED", ex.code());
     }
 
     @Test

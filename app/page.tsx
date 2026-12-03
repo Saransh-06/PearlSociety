@@ -27,6 +27,7 @@ import { AuthScreen } from '@/components/auth/AuthScreen';
 import { OnboardingScreen } from '@/components/auth/OnboardingScreen';
 import { PearlLoadingScreen } from '@/components/auth/PearlLoadingScreen';
 import { SocietyRegistrationScreen } from '@/components/auth/SocietyRegistrationScreen';
+import { formatInrAmount, formatOptionalText } from '@/lib/format';
 import {
   AdminDashboardData,
   AdminFlatSummary,
@@ -50,6 +51,7 @@ import {
   approveSubmission,
   assignTreasurer,
   changeAdminPassword,
+  confirmBankImport,
   createBill,
   fetchAdminAuditLogs,
   fetchAdminDashboard,
@@ -82,6 +84,7 @@ import {
   setAccessToken,
   setOnSessionExpired,
   tryRefreshAccessToken,
+  updateBankTransaction,
 } from '@/lib/api-client';
 
 export default function PearlSocietyHome() {
@@ -110,6 +113,14 @@ export default function PearlSocietyHome() {
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [bankImports, setBankImports] = useState<BankImportRecord[]>([]);
   const [bankTransactions, setBankTransactions] = useState<BankTransactionRecord[]>([]);
+  const [eligibleUnconsumedBankTxs, setEligibleUnconsumedBankTxs] = useState<BankTransactionRecord[]>([]);
+  const [bankTxLoadStatus, setBankTxLoadStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [bankTxLoadError, setBankTxLoadError] = useState<string | null>(null);
+  const [editingBankTx, setEditingBankTx] = useState<BankTransactionRecord | null>(null);
+  const [editTxUtr, setEditTxUtr] = useState('');
+  const [editTxAmount, setEditTxAmount] = useState('');
+  const [editTxDate, setEditTxDate] = useState('');
+  const [editTxPayer, setEditTxPayer] = useState('');
   const [flatsSummary, setFlatsSummary] = useState<AdminFlatSummary[]>([]);
   const [adminInvoices, setAdminInvoices] = useState<InvoiceRecord[]>([]);
   const [selectedAdminFlatId, setSelectedAdminFlatId] = useState<number | 'all'>('all');
@@ -247,6 +258,25 @@ export default function PearlSocietyHome() {
         }
       } else {
         const isFullAdmin = activeMembership.role === 'admin';
+        setBankTxLoadStatus('loading');
+        setBankTxLoadError(null);
+        const eligibleTxsPromise = fetchBankTransactions(societyId, {
+          isConsumed: false,
+          isConfirmed: true,
+          pageSize: 100,
+        })
+          .then((eligibleTxs) => {
+            setEligibleUnconsumedBankTxs(eligibleTxs.items);
+            setBankTxLoadStatus('loaded');
+          })
+          .catch((err) => {
+            setEligibleUnconsumedBankTxs([]);
+            setBankTxLoadStatus('error');
+            setBankTxLoadError(
+              err instanceof ApiError ? err.message : 'Failed to load confirmed bank transactions',
+            );
+          });
+
         const [dash, subs, imports, bankTxs, flats, invs, ledger, decs, audits, joins, members] = await Promise.all([
           fetchAdminDashboard(societyId),
           fetchAdminSubmissions(societyId, statusFilter),
@@ -261,6 +291,7 @@ export default function PearlSocietyHome() {
           isFullAdmin ? fetchAdminMemberships(societyId) : Promise.resolve([]),
           notifPromise,
         ]);
+        await eligibleTxsPromise;
         setAdminDashboard(dash);
         setAdminSubmissions(subs.items);
         setBankImports(imports.items);
@@ -302,7 +333,9 @@ export default function PearlSocietyHome() {
     try {
       const res = await importBankStatement(activeMembership.society_id, bankFile);
       setBankImportFeedback(
-        `Imported ${res.transactions_imported} credit(s), skipped ${res.duplicates_skipped} duplicate(s), ${res.rows_failed} failed, ${res.newly_matched_submissions} submission(s) newly matched.`
+        res.awaiting_confirmation
+          ? `Imported ${res.transactions_imported} credit(s) (${res.duplicates_skipped} duplicate(s), ${res.rows_failed} failed). Review rows below and click "Confirm Import & Match" to make them eligible.`
+          : `Imported ${res.transactions_imported} credit(s), skipped ${res.duplicates_skipped} duplicate(s), ${res.rows_failed} failed.`
       );
       setBankFile(null);
       await loadWorkspaceData();
@@ -865,9 +898,9 @@ export default function PearlSocietyHome() {
                           <tr key={sub.id}>
                             <td className="py-3 font-mono">#{sub.id}</td>
                             <td className="py-3 font-bold">{sub.unit_number || sub.flat_id}</td>
-                            <td className="py-3 font-mono">{sub.extracted_utr || 'Unreadable'}</td>
+                            <td className="py-3 font-mono">{formatOptionalText(sub.extracted_utr, 'Not extracted')}</td>
                             <td className="py-3 font-bold">
-                              {sub.extracted_amount !== null ? `₹${Number(sub.extracted_amount).toLocaleString('en-IN')}` : '—'}
+                              {formatInrAmount(sub.extracted_amount, 'Not extracted')}
                             </td>
                             <td className="py-3">
                               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">{sub.status}</span>
@@ -1062,9 +1095,9 @@ export default function PearlSocietyHome() {
                             <td className="py-3 font-mono">#{sub.id}</td>
                             <td className="py-3 font-bold">{sub.unit_number || sub.flat_id}</td>
                             <td className="py-3">{sub.resident_name || '—'}</td>
-                            <td className="py-3 font-mono">{sub.extracted_utr || 'Unreadable'}</td>
+                            <td className="py-3 font-mono">{formatOptionalText(sub.extracted_utr, 'Not extracted')}</td>
                             <td className="py-3 font-bold">
-                              {sub.extracted_amount !== null ? `₹${Number(sub.extracted_amount).toLocaleString('en-IN')}` : '—'}
+                              {formatInrAmount(sub.extracted_amount, 'Not extracted')}
                             </td>
                             <td className="py-3">
                               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">{sub.status}</span>
@@ -1128,6 +1161,7 @@ export default function PearlSocietyHome() {
                             <th className="pb-2">Duplicates</th>
                             <th className="pb-2">Failed</th>
                             <th className="pb-2">Status</th>
+                            <th className="pb-2">Confirmation</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -1139,6 +1173,34 @@ export default function PearlSocietyHome() {
                               <td className="py-2.5">{imp.duplicates_skipped}</td>
                               <td className="py-2.5">{imp.rows_failed}</td>
                               <td className="py-2.5">{imp.import_status}</td>
+                              <td className="py-2.5">
+                                {imp.confirmed_at ? (
+                                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    Confirmed
+                                  </span>
+                                ) : imp.transactions_imported > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      setBankImportFeedback(null);
+                                      try {
+                                        const res = await confirmBankImport(societyId, imp.id);
+                                        setBankImportFeedback(
+                                          `Confirmed import #${imp.id}; ${res.newly_matched_submissions} submission(s) matched.`
+                                        );
+                                        await loadWorkspaceData();
+                                      } catch (err) {
+                                        setBankImportFeedback(err instanceof ApiError ? err.message : 'Confirmation failed');
+                                      }
+                                    }}
+                                    className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700"
+                                  >
+                                    Confirm Import & Match
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">No rows</span>
+                                )}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -1158,6 +1220,7 @@ export default function PearlSocietyHome() {
                           <th className="pb-2">Amount</th>
                           <th className="pb-2">Narration</th>
                           <th className="pb-2">Status</th>
+                          <th className="pb-2">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1167,14 +1230,35 @@ export default function PearlSocietyHome() {
                             <td className="py-2.5 font-mono font-bold">{bt.normalized_utr}</td>
                             <td className="py-2.5 font-bold">₹{Number(bt.amount).toLocaleString('en-IN')}</td>
                             <td className="py-2.5 text-slate-500 max-w-xs truncate">{bt.payer_name || bt.raw_narration || '—'}</td>
-                            <td className="py-2.5">
+                            <td className="py-2.5 space-x-1">
                               {bt.is_consumed ? (
                                 <span className="inline-flex items-center space-x-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                                   <Check className="h-3 w-3" />
                                   <span>Consumed</span>
                                 </span>
+                              ) : bt.is_confirmed === false ? (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                  Needs Confirmation
+                                </span>
                               ) : (
-                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">Unconsumed</span>
+                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">Confirmed • Unconsumed</span>
+                              )}
+                            </td>
+                            <td className="py-2.5">
+                              {!bt.is_consumed && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingBankTx(bt);
+                                    setEditTxUtr(bt.raw_utr || bt.normalized_utr);
+                                    setEditTxAmount(String(bt.amount));
+                                    setEditTxDate(bt.transaction_date);
+                                    setEditTxPayer(bt.payer_name || '');
+                                  }}
+                                  className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                >
+                                  Edit
+                                </button>
                               )}
                             </td>
                           </tr>
@@ -1614,7 +1698,10 @@ export default function PearlSocietyHome() {
         isOpen={Boolean(inspectingSubmission)}
         societyId={societyId}
         submission={inspectingSubmission}
-        unconsumedBankTransactions={unconsumedBankTxs}
+        unconsumedBankTransactions={eligibleUnconsumedBankTxs}
+        hasPendingUnconfirmedImports={bankImports.some((imp) => !imp.confirmed_at && imp.transactions_imported > 0)}
+        bankTxLoadStatus={bankTxLoadStatus}
+        bankTxLoadError={bankTxLoadError}
         canDecide={!isResident}
         onApprove={async (subId, payload) => {
           await approveSubmission(societyId, subId, payload);
@@ -1626,6 +1713,71 @@ export default function PearlSocietyHome() {
         }}
         onClose={() => setInspectingSubmission(null)}
       />
+
+      {editingBankTx && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await updateBankTransaction(societyId, editingBankTx.id, {
+                  raw_utr: editTxUtr.trim(),
+                  amount: Number(editTxAmount),
+                  transaction_date: editTxDate,
+                  payer_name: editTxPayer.trim(),
+                });
+                setEditingBankTx(null);
+                await loadWorkspaceData();
+              } catch (err) {
+                setBankImportFeedback(err instanceof ApiError ? err.message : 'Failed to update bank row');
+              }
+            }}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-slate-200 space-y-3 text-xs"
+          >
+            <h3 className="text-sm font-bold text-slate-900">Edit Imported Bank Transaction #{editingBankTx.id}</h3>
+            <input
+              type="text"
+              required
+              value={editTxUtr}
+              onChange={(e) => setEditTxUtr(e.target.value)}
+              placeholder="UTR / Reference"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+            />
+            <input
+              type="number"
+              required
+              min="0.01"
+              step="0.01"
+              value={editTxAmount}
+              onChange={(e) => setEditTxAmount(e.target.value)}
+              placeholder="Amount"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <input
+              type="date"
+              required
+              value={editTxDate}
+              onChange={(e) => setEditTxDate(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <input
+              type="text"
+              value={editTxPayer}
+              onChange={(e) => setEditTxPayer(e.target.value)}
+              placeholder="Payer Name (Optional)"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingBankTx(null)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold">
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 font-bold text-white hover:bg-indigo-700">
+                Save Row
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {settlingInvoice && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">

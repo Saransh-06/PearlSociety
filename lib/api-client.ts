@@ -171,9 +171,15 @@ export interface SubmissionRecord {
   extracted_utr: string | null;
   extracted_normalized_utr: string | null;
   extracted_date: string | null;
+  extracted_time?: string | null;
   extracted_recipient?: string | null;
   extracted_payer?: string | null;
+  extracted_payment_app?: string | null;
+  extracted_displayed_status?: string | null;
   ai_confidence?: Record<string, number> | null;
+  gemini_model?: string | null;
+  ai_processing_status?: string | null;
+  ai_error_message?: string | null;
   status: string;
   review_notes?: string | null;
   matched_bank_tx_id?: number | null;
@@ -254,12 +260,15 @@ export interface BankImportRecord {
   duplicates_skipped: number;
   rows_failed: number;
   import_status: string;
+  confirmed_at?: string | null;
+  confirmed_by?: number | null;
   created_at: string;
 }
 
 export interface BankTransactionRecord {
   id: number;
   import_id: number;
+  import_filename?: string | null;
   normalized_utr: string;
   raw_utr: string;
   amount: number;
@@ -267,6 +276,7 @@ export interface BankTransactionRecord {
   payer_name?: string;
   raw_narration?: string;
   is_consumed: boolean;
+  is_confirmed?: boolean;
   consumed_by_ledger_id?: number | null;
   consumed_at?: string | null;
 }
@@ -692,11 +702,34 @@ export function importBankStatement(societyId: number, file: File) {
     duplicates_skipped: number;
     rows_failed: number;
     newly_matched_submissions: number;
+    awaiting_confirmation?: boolean;
     import_status: string;
     warnings: string[];
   }>(`/admin/societies/${societyId}/bank-statements/import`, {
     method: 'POST',
     body: formData,
+  });
+}
+
+export function confirmBankImport(societyId: number, importId: number) {
+  return apiRequest<{
+    import_id: number;
+    confirmed: boolean;
+    newly_matched_submissions: number;
+    warnings: string[];
+  }>(`/admin/societies/${societyId}/bank-statements/${importId}/confirm`, {
+    method: 'POST',
+  });
+}
+
+export function updateBankTransaction(
+  societyId: number,
+  txId: number,
+  payload: { raw_utr?: string; amount?: number; transaction_date?: string; payer_name?: string }
+) {
+  return apiRequest<BankTransactionRecord>(`/admin/societies/${societyId}/bank-transactions/${txId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
   });
 }
 
@@ -708,13 +741,14 @@ export function fetchBankStatements(societyId: number, page = 1, pageSize = 10):
 
 export function fetchBankTransactions(
   societyId: number,
-  opts: { isConsumed?: boolean; page?: number; pageSize?: number } = {}
+  opts: { isConsumed?: boolean; isConfirmed?: boolean; page?: number; pageSize?: number } = {}
 ): Promise<PaginatedResult<BankTransactionRecord>> {
   const params = new URLSearchParams({
     page: String(opts.page ?? 1),
     page_size: String(opts.pageSize ?? 50),
   });
   if (opts.isConsumed !== undefined) params.set('is_consumed', String(opts.isConsumed));
+  if (opts.isConfirmed !== undefined) params.set('is_confirmed', String(opts.isConfirmed));
   return apiRequest<PaginatedResult<BankTransactionRecord>>(
     `/admin/societies/${societyId}/bank-transactions?${params.toString()}`
   );

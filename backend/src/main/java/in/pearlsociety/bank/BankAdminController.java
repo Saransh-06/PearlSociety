@@ -49,13 +49,47 @@ public class BankAdminController {
             Authentication auth,
             @PathVariable long societyId,
             @RequestParam(required = false) Boolean is_consumed,
+            @RequestParam(required = false) Boolean is_confirmed,
             @RequestParam(required = false) Long import_id,
             @RequestParam(required = false) String utr,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int page_size,
             HttpServletRequest request) {
         long actorId = ((Number) auth.getPrincipal()).longValue();
-        return ApiResponse.ok(bankImportService.listBankTransactions(actorId, societyId, is_consumed, import_id, utr, page, page_size),
+        return ApiResponse.ok(bankImportService.listBankTransactions(
+                actorId, societyId, is_consumed, is_confirmed, import_id, utr, page, page_size),
+                request.getHeader("X-Request-Id"));
+    }
+
+    @PostMapping("/bank-statements/{importId}/confirm")
+    public ApiResponse<?> confirmImport(
+            Authentication auth,
+            @PathVariable long societyId,
+            @PathVariable long importId,
+            HttpServletRequest request) {
+        long actorId = ((Number) auth.getPrincipal()).longValue();
+        return ApiResponse.ok(bankImportService.confirmImport(
+                actorId, societyId, importId, request.getHeader("X-Request-Id"), request.getRemoteAddr()),
+                request.getHeader("X-Request-Id"));
+    }
+
+    public record UpdateBankTransactionRequest(
+            String raw_utr,
+            java.math.BigDecimal amount,
+            java.time.LocalDate transaction_date,
+            String payer_name) {}
+
+    @PatchMapping("/bank-transactions/{txId}")
+    public ApiResponse<?> updateTransaction(
+            Authentication auth,
+            @PathVariable long societyId,
+            @PathVariable long txId,
+            @RequestBody UpdateBankTransactionRequest body,
+            HttpServletRequest request) {
+        long actorId = ((Number) auth.getPrincipal()).longValue();
+        return ApiResponse.ok(bankImportService.updateBankTransaction(
+                actorId, societyId, txId, body.raw_utr(), body.amount(), body.transaction_date(),
+                body.payer_name(), request.getHeader("X-Request-Id"), request.getRemoteAddr()),
                 request.getHeader("X-Request-Id"));
     }
 

@@ -12,6 +12,7 @@ import java.math.BigDecimal;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
@@ -43,9 +44,13 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
             Never guess, estimate, or infer missing or unreadable values; return null for any field that is not clearly readable.
             Return raw JSON matching this schema exactly:
             {
-              "utr": string or null,
               "amount": decimal string or null,
+              "utr": string or null,
               "transaction_date": "YYYY-MM-DD" or null,
+              "transaction_time": "HH:MM" or null,
+              "payer_name": string or null,
+              "recipient": string or null,
+              "payment_app": string or null,
               "confidence": "low" | "medium" | "high"
             }
             """;
@@ -57,9 +62,9 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
     @Autowired
     public GeminiPaymentExtractor(
             ObjectMapper objectMapper,
-            @Value("${pearl.ai.gemini-extraction-enabled:false}") boolean extractionEnabled,
+            @Value("${pearl.ai.gemini-extraction-enabled:true}") boolean extractionEnabled,
             @Value("${pearl.ai.gemini-api-key:}") String apiKey,
-            @Value("${pearl.ai.gemini-model:gemini-1.5-flash}") String model,
+            @Value("${pearl.ai.gemini-model:gemini-2.5-flash}") String model,
             @Value("${pearl.ai.gemini-endpoint:https://generativelanguage.googleapis.com/v1beta}") String endpoint,
             @Value("${pearl.ai.gemini-timeout-seconds:25}") int timeoutSeconds,
             @Value("${pearl.ai.gemini-max-retries:2}") int maxRetries,
@@ -92,6 +97,10 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
         return extractionEnabled && support.isConfigured();
     }
 
+    public boolean isExtractionEnabled() {
+        return extractionEnabled;
+    }
+
     @Override
     public String modelName() {
         return support.model();
@@ -100,10 +109,10 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
     @Override
     public ExtractionOutcome extract(byte[] fileBytes, String mimeType, String hintText) {
         if (!extractionEnabled) {
-            return ExtractionOutcome.failure("AI extraction is disabled");
+            return ExtractionOutcome.failure("AI extraction is turned off by configuration; manual review required");
         }
         if (!support.isConfigured()) {
-            return ExtractionOutcome.failure("AI extraction provider key is not configured");
+            return ExtractionOutcome.failure("AI extraction unavailable (GEMINI_API_KEY not configured); manual review required");
         }
         if (fileBytes == null || fileBytes.length == 0 || fileBytes.length > FileSniffer.MAX_PROOF_BYTES) {
             return ExtractionOutcome.failure("Uploaded proof file size is invalid for AI extraction");
@@ -158,6 +167,12 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
                 }
             }
 
+            LocalTime time = parseTimeOrNull(textOrNull(node, "transaction_time"));
+            String payerName = textOrNull(node, "payer_name");
+            String recipient = textOrNull(node, "recipient");
+            String paymentApp = textOrNull(node, "payment_app");
+            String displayedStatus = textOrNull(node, "displayed_status");
+
             Map<String, Double> confidence = parseConfidence(node.path("confidence"));
 
             List<String> missing = new ArrayList<>();
@@ -167,7 +182,7 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
 
             // Never persist raw model output.
             return ExtractionOutcome.ok(new ExtractionResult(
-                    amount, utr, date, null, null, null, null, confidence, missing, null));
+                    amount, utr, date, time, recipient, payerName, displayedStatus, confidence, missing, null, paymentApp));
         } catch (Exception e) {
             return ExtractionOutcome.failure("AI extraction returned invalid JSON");
         }
@@ -197,6 +212,15 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
     private static LocalDate parseStrictIsoDate(String value) {
         try {
             return LocalDate.parse(value.trim(), STRICT_ISO_DATE);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static LocalTime parseTimeOrNull(String value) {
+        if (value == null) return null;
+        try {
+            return LocalTime.parse(value.trim());
         } catch (Exception e) {
             return null;
         }

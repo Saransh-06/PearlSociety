@@ -56,7 +56,7 @@ public class GeminiHttpSupport {
         this.objectMapper = objectMapper;
         this.httpClient = httpClient;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
-        this.model = (model == null || model.isBlank()) ? "gemini-1.5-flash" : model.trim();
+        this.model = (model == null || model.isBlank()) ? "gemini-2.5-flash" : model.trim();
         this.endpoint = (endpoint == null || endpoint.isBlank())
                 ? "https://generativelanguage.googleapis.com/v1beta"
                 : endpoint.trim();
@@ -127,7 +127,10 @@ public class GeminiHttpSupport {
 
                 log.warn("Gemini API error op={} model={} status={} attempts={} latencyMs={}",
                         operation, model, code, attempts, latencyMs);
-                return CallResult.failure(code, "AI service returned HTTP " + code);
+                String reason = code == 404
+                        ? "AI model unavailable (HTTP 404); verify GEMINI_MODEL configuration and review manually"
+                        : "AI service returned HTTP " + code;
+                return CallResult.failure(code, reason);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 return CallResult.failure(0, "AI request interrupted");

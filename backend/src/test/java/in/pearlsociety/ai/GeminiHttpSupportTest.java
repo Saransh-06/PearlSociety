@@ -69,4 +69,24 @@ class GeminiHttpSupportTest {
         CallResult ioFail = support.generateJson("test_op", Map.of("test", 1));
         assertFalse(ioFail.success());
     }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void generateJson_http404_returnsActionableModelUnavailableMessageWithoutRetry() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> r404 = mock(HttpResponse.class);
+        when(r404.statusCode()).thenReturn(404);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(r404);
+
+        GeminiHttpSupport support = new GeminiHttpSupport(
+                new ObjectMapper(), client, "test-secret-key", "gemini-2.5-flash",
+                "https://generativelanguage.googleapis.com/v1beta", 5, 2, 10, 0L);
+
+        CallResult res = support.generateJson("test_op", Map.of("test", 1));
+        assertFalse(res.success());
+        assertEquals(404, res.statusCode());
+        assertEquals("AI model unavailable (HTTP 404); verify GEMINI_MODEL configuration and review manually", res.failureReason());
+        verify(client, times(1)).send(any(), any());
+    }
 }

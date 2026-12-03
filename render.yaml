@@ -21,4 +21,6 @@ services:
       - key: REFRESH_COOKIE_SAME_SITE
         value: None
       - key: GEMINI_EXTRACTION_ENABLED
-        value: "false"
+        value: "true"
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash

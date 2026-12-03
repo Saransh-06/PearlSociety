@@ -87,7 +87,7 @@ public class BankPdfAssistiveExtractor {
     public BankPdfAssistiveExtractor(
             ObjectMapper objectMapper,
             @Value("${pearl.ai.gemini-api-key:}") String apiKey,
-            @Value("${pearl.ai.gemini-model:gemini-1.5-flash}") String model,
+            @Value("${pearl.ai.gemini-model:gemini-2.5-flash}") String model,
             @Value("${pearl.ai.gemini-endpoint:https://generativelanguage.googleapis.com/v1beta}") String endpoint,
             @Value("${pearl.ai.gemini-timeout-seconds:25}") int timeoutSeconds,
             @Value("${pearl.ai.gemini-max-retries:2}") int maxRetries,

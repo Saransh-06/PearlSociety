@@ -11,6 +11,7 @@ import {
   IndianRupee,
 } from 'lucide-react';
 import { UploadSubmissionResponse } from '@/lib/api-client';
+import { formatInrAmount, formatOptionalText } from '@/lib/format';
 
 interface ExtractionViewerProps {
   result: UploadSubmissionResponse | null;
@@ -118,7 +119,7 @@ export function ExtractionViewer({ result, onDismiss }: ExtractionViewerProps) {
                 <span>Amount</span>
               </span>
               <p className="mt-1 text-sm font-black text-slate-900">
-                {result.extraction.amount !== null ? `₹${Number(result.extraction.amount).toLocaleString('en-IN')}` : 'Unreadable'}
+                {formatInrAmount(result.extraction.amount, 'Not extracted')}
               </p>
             </div>
 
@@ -128,7 +129,7 @@ export function ExtractionViewer({ result, onDismiss }: ExtractionViewerProps) {
                 <span>UTR / Ref</span>
               </span>
               <p className="mt-1 font-mono text-xs font-bold text-slate-800 truncate">
-                {result.extraction.utr || 'Unreadable'}
+                {formatOptionalText(result.extraction.utr, 'Not extracted')}
               </p>
             </div>
 
@@ -138,7 +139,7 @@ export function ExtractionViewer({ result, onDismiss }: ExtractionViewerProps) {
                 <span>Date</span>
               </span>
               <p className="mt-1 text-xs font-bold text-slate-800">
-                {result.extraction.transaction_date || 'N/A'}
+                {formatOptionalText(result.extraction.transaction_date, 'Not extracted')}
               </p>
             </div>
 

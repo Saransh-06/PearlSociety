@@ -170,8 +170,8 @@ public class BankImportService {
                                     INSERT INTO bank_transactions
                                         (society_id, import_id, source_line_number, source_page_number, parse_source, gemini_model,
                                          extraction_confidence, normalized_utr, raw_utr, amount, transaction_date,
-                                         payer_name, raw_narration, raw_row_text, is_consumed)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
+                                         payer_name, raw_narration, raw_row_text, is_consumed, is_confirmed)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, FALSE)
                                     """);
                             ps.setLong(1, societyId);
                             ps.setLong(2, importId);
@@ -216,16 +216,12 @@ public class BankImportService {
                 result.put("duplicates_skipped", 0);
                 result.put("rows_failed", parsed.rowsFailed());
                 result.put("newly_matched_submissions", 0);
+                result.put("awaiting_confirmation", false);
                 result.put("unreadable_pdf", true);
                 result.put("manual_review_required", true);
                 result.put("import_status", "completed_with_warnings");
                 result.put("warnings", allWarnings);
                 return result;
-            }
-
-            ReconciliationBatchResult batch = reconciliationService.reconcileSocietyAfterImport(societyId, persisted.importId());
-            if (!batch.warnings().isEmpty()) {
-                allWarnings.addAll(batch.warnings());
             }
 
             String importStatus = (parsed.rowsFailed() > 0 || !allWarnings.isEmpty())
@@ -245,10 +241,10 @@ public class BankImportService {
                         INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, request_id, ip_address)
                         VALUES (?, ?, 'bank_statement.imported', 'bank_statement_import', ?,
                                 JSON_OBJECT('source_type', ?, 'imported', ?, 'duplicates_skipped', ?, 'rows_failed', ?,
-                                            'newly_matched_submissions', ?, 'ai_proposals', ?),
+                                            'awaiting_confirmation', TRUE),
                                 ?, ?)
                         """, societyId, actorId, persisted.importId(), sourceType, persisted.imported(),
-                        persisted.duplicates(), parsed.rowsFailed(), batch.matchedCount(), batch.aiProposalsCount(), requestId, ip);
+                        persisted.duplicates(), parsed.rowsFailed(), requestId, ip);
                 return null;
             });
 
@@ -262,9 +258,8 @@ public class BankImportService {
             result.put("transactions_imported", persisted.imported());
             result.put("duplicates_skipped", persisted.duplicates());
             result.put("rows_failed", parsed.rowsFailed());
-            result.put("newly_matched_submissions", batch.matchedCount());
-            result.put("ai_proposals_count", batch.aiProposalsCount());
-            result.put("ai_proposals_rejected_count", batch.aiProposalsRejectedCount());
+            result.put("newly_matched_submissions", 0);
+            result.put("awaiting_confirmation", true);
             result.put("unreadable_pdf", false);
             result.put("manual_review_required", !allWarnings.isEmpty());
             result.put("import_status", importStatus);
@@ -288,6 +283,115 @@ public class BankImportService {
             return action.get();
         }
         return txTemplate.execute(status -> action.get());
+    }
+
+    public Map<String, Object> confirmImport(long actorId, long societyId, long importId,
+                                             String requestId, String ip) {
+        requireAdminOrTreasurer(actorId, societyId);
+        inTransaction(() -> {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT id, import_status, confirmed_at
+                    FROM bank_statement_imports
+                    WHERE id = ? AND society_id = ?
+                    FOR UPDATE
+                    """, importId, societyId);
+            if (rows.isEmpty()) {
+                throw new AuthException(HttpStatus.NOT_FOUND, "IMPORT_NOT_FOUND", "Bank statement import not found");
+            }
+            jdbc.update("""
+                    UPDATE bank_statement_imports
+                    SET confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP(6)),
+                        confirmed_by = COALESCE(confirmed_by, ?)
+                    WHERE id = ? AND society_id = ?
+                    """, actorId, importId, societyId);
+            jdbc.update("""
+                    UPDATE bank_transactions
+                    SET is_confirmed = TRUE
+                    WHERE society_id = ? AND import_id = ?
+                    """, societyId, importId);
+            return null;
+        });
+
+        ReconciliationBatchResult batch = reconciliationService.reconcileSocietyAfterImport(societyId, importId);
+        jdbc.update("""
+                INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, request_id, ip_address)
+                VALUES (?, ?, 'bank_statement.confirmed', 'bank_statement_import', ?,
+                        JSON_OBJECT('newly_matched_submissions', ?, 'ai_proposals', ?), ?, ?)
+                """, societyId, actorId, importId, batch.matchedCount(), batch.aiProposalsCount(), requestId, ip);
+
+        return Map.of(
+                "import_id", importId,
+                "confirmed", true,
+                "newly_matched_submissions", batch.matchedCount(),
+                "ai_proposals_count", batch.aiProposalsCount(),
+                "ai_proposals_rejected_count", batch.aiProposalsRejectedCount(),
+                "warnings", batch.warnings());
+    }
+
+    @Transactional
+    public Map<String, Object> updateBankTransaction(
+            long actorId,
+            long societyId,
+            long txId,
+            String rawUtr,
+            java.math.BigDecimal amount,
+            java.time.LocalDate transactionDate,
+            String payerName,
+            String requestId,
+            String ip) {
+        requireAdminOrTreasurer(actorId, societyId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT id, import_id, normalized_utr, raw_utr, amount, transaction_date, payer_name, is_consumed
+                FROM bank_transactions
+                WHERE id = ? AND society_id = ?
+                FOR UPDATE
+                """, txId, societyId);
+        if (rows.isEmpty()) {
+            throw new AuthException(HttpStatus.NOT_FOUND, "BANK_TX_NOT_FOUND", "Bank transaction not found");
+        }
+        Map<String, Object> existing = rows.getFirst();
+        if (Boolean.TRUE.equals(existing.get("is_consumed"))) {
+            throw new AuthException(HttpStatus.CONFLICT, "BANK_TX_CONSUMED", "Cannot edit a consumed bank transaction");
+        }
+
+        String nextRawUtr = (rawUtr != null && !rawUtr.isBlank()) ? rawUtr.trim() : (String) existing.get("raw_utr");
+        String nextNormUtr = UtrNormalizer.normalize(nextRawUtr);
+        if (!UtrNormalizer.isValidLength(nextNormUtr)) {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_UTR", "UTR must be 6-40 alphanumeric characters");
+        }
+        java.math.BigDecimal nextAmt = amount != null ? amount : (java.math.BigDecimal) existing.get("amount");
+        if (nextAmt == null || nextAmt.compareTo(java.math.BigDecimal.ZERO) <= 0) {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_AMOUNT", "Amount must be positive");
+        }
+        java.time.LocalDate nextDate = transactionDate != null
+                ? transactionDate
+                : ReconciliationService.toLocalDate(existing.get("transaction_date"));
+        String nextPayer = payerName != null ? (payerName.isBlank() ? null : payerName.trim()) : (String) existing.get("payer_name");
+
+        try {
+            jdbc.update("""
+                    UPDATE bank_transactions
+                    SET raw_utr = ?, normalized_utr = ?, amount = ?, transaction_date = ?, payer_name = ?
+                    WHERE id = ? AND society_id = ?
+                    """, nextRawUtr, nextNormUtr, nextAmt, Date.valueOf(nextDate), nextPayer, txId, societyId);
+        } catch (DuplicateKeyException dup) {
+            throw new AuthException(HttpStatus.CONFLICT, "DUPLICATE_UTR", "Another transaction in this society already uses this UTR");
+        }
+
+        jdbc.update("""
+                INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, request_id, ip_address)
+                VALUES (?, ?, 'bank_transaction.updated', 'bank_transaction', ?,
+                        JSON_OBJECT('normalized_utr', ?, 'amount', ?), ?, ?)
+                """, societyId, actorId, txId, nextNormUtr, nextAmt, requestId, ip);
+
+        Map<String, Object> updated = new LinkedHashMap<>();
+        updated.put("id", txId);
+        updated.put("normalized_utr", nextNormUtr);
+        updated.put("raw_utr", nextRawUtr);
+        updated.put("amount", nextAmt);
+        updated.put("transaction_date", nextDate.toString());
+        updated.put("payer_name", nextPayer);
+        return updated;
     }
 
     public Map<String, Object> retryImportReconciliation(long actorId, long societyId, long importId,
@@ -324,7 +428,7 @@ public class BankImportService {
         List<Map<String, Object>> items = jdbc.queryForList("""
                 SELECT id, society_id, uploaded_by, source_type, parser_mode, gemini_model, original_filename,
                        total_rows_parsed, transactions_imported, duplicates_skipped, rows_failed,
-                       parse_warnings, import_status, created_at
+                       parse_warnings, import_status, confirmed_at, confirmed_by, created_at
                 FROM bank_statement_imports
                 WHERE society_id = ?
                 ORDER BY created_at DESC, id DESC
@@ -339,6 +443,11 @@ public class BankImportService {
 
     public Map<String, Object> listBankTransactions(long actorId, long societyId, Boolean isConsumed,
                                                     Long importId, String utrPrefix, int page, int pageSize) {
+        return listBankTransactions(actorId, societyId, isConsumed, null, importId, utrPrefix, page, pageSize);
+    }
+
+    public Map<String, Object> listBankTransactions(long actorId, long societyId, Boolean isConsumed,
+                                                    Boolean isConfirmed, Long importId, String utrPrefix, int page, int pageSize) {
         requireAdminOrTreasurer(actorId, societyId);
         int safePage = Math.max(1, page);
         int safeSize = Math.min(100, Math.max(1, pageSize));
@@ -347,25 +456,30 @@ public class BankImportService {
         String utr = normalizedPrefix == null ? "" : normalizedPrefix;
 
         List<Map<String, Object>> items = jdbc.queryForList("""
-                SELECT id, society_id, import_id, source_line_number, source_page_number, parse_source,
-                       gemini_model, extraction_confidence, normalized_utr, raw_utr, amount, transaction_date,
-                       payer_name, raw_narration, raw_row_text, is_consumed, consumed_by_ledger_id, consumed_at, created_at
-                FROM bank_transactions
-                WHERE society_id = ?
-                  AND (? IS NULL OR is_consumed = ?)
-                  AND (? IS NULL OR import_id = ?)
-                  AND (? = '' OR normalized_utr LIKE CONCAT(?, '%'))
-                ORDER BY transaction_date DESC, id DESC
+                SELECT bt.id, bt.society_id, bt.import_id, bsi.original_filename AS import_filename,
+                       bt.source_line_number, bt.source_page_number, bt.parse_source,
+                       bt.gemini_model, bt.extraction_confidence, bt.normalized_utr, bt.raw_utr,
+                       bt.amount, bt.transaction_date, bt.payer_name, bt.raw_narration, bt.raw_row_text,
+                       bt.is_consumed, bt.is_confirmed, bt.consumed_by_ledger_id, bt.consumed_at, bt.created_at
+                FROM bank_transactions bt
+                LEFT JOIN bank_statement_imports bsi ON bsi.id = bt.import_id AND bsi.society_id = bt.society_id
+                WHERE bt.society_id = ?
+                  AND (? IS NULL OR bt.is_consumed = ?)
+                  AND (? IS NULL OR bt.is_confirmed = ?)
+                  AND (? IS NULL OR bt.import_id = ?)
+                  AND (? = '' OR bt.normalized_utr LIKE CONCAT(?, '%'))
+                ORDER BY bt.transaction_date DESC, bt.id DESC
                 LIMIT ? OFFSET ?
-                """, societyId, isConsumed, isConsumed, importId, importId, utr, utr, safeSize, offset);
+                """, societyId, isConsumed, isConsumed, isConfirmed, isConfirmed, importId, importId, utr, utr, safeSize, offset);
 
         Integer total = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM bank_transactions
-                WHERE society_id = ?
-                  AND (? IS NULL OR is_consumed = ?)
-                  AND (? IS NULL OR import_id = ?)
-                  AND (? = '' OR normalized_utr LIKE CONCAT(?, '%'))
-                """, Integer.class, societyId, isConsumed, isConsumed, importId, importId, utr, utr);
+                SELECT COUNT(*) FROM bank_transactions bt
+                WHERE bt.society_id = ?
+                  AND (? IS NULL OR bt.is_consumed = ?)
+                  AND (? IS NULL OR bt.is_confirmed = ?)
+                  AND (? IS NULL OR bt.import_id = ?)
+                  AND (? = '' OR bt.normalized_utr LIKE CONCAT(?, '%'))
+                """, Integer.class, societyId, isConsumed, isConsumed, isConfirmed, isConfirmed, importId, importId, utr, utr);
 
         return paginated(items, total, safePage, safeSize);
     }
