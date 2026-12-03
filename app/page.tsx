@@ -53,6 +53,7 @@ import {
   changeAdminPassword,
   confirmBankImport,
   createBill,
+  deleteBankTransaction,
   fetchAdminAuditLogs,
   fetchAdminDashboard,
   fetchAdminDecisions,
@@ -332,11 +333,20 @@ export default function PearlSocietyHome() {
     setBankImportFeedback(null);
     try {
       const res = await importBankStatement(activeMembership.society_id, bankFile);
-      setBankImportFeedback(
-        res.awaiting_confirmation
-          ? `Imported ${res.transactions_imported} credit(s) (${res.duplicates_skipped} duplicate(s), ${res.rows_failed} failed). Review rows below and click "Confirm Import & Match" to make them eligible.`
-          : `Imported ${res.transactions_imported} credit(s), skipped ${res.duplicates_skipped} duplicate(s), ${res.rows_failed} failed.`
-      );
+      const warnSuffix = res.warnings && res.warnings.length > 0 ? ` Warning: ${res.warnings[0]}` : '';
+      if (res.ai_unavailable) {
+        setBankImportFeedback(
+          `AI extraction unavailable (${res.warnings?.[0] || 'try CSV/XLSX/text PDF or manual entry'}).`
+        );
+      } else if (res.awaiting_confirmation) {
+        setBankImportFeedback(
+          `Extracted ${res.total_rows_parsed} row(s): ${res.transactions_imported} credit(s) staged for review, ${res.duplicates_skipped} duplicate(s), ${res.rows_skipped ?? 0} skipped, ${res.rows_failed} failed. Review rows below and click "Confirm Import & Match".${warnSuffix}`
+        );
+      } else {
+        setBankImportFeedback(
+          `Processed statement: ${res.transactions_imported} credit(s) imported, ${res.duplicates_skipped} duplicate(s), ${res.rows_skipped ?? 0} skipped, ${res.rows_failed} failed.${warnSuffix}`
+        );
+      }
       setBankFile(null);
       await loadWorkspaceData();
     } catch (err) {
@@ -903,7 +913,15 @@ export default function PearlSocietyHome() {
                               {formatInrAmount(sub.extracted_amount, 'Not extracted')}
                             </td>
                             <td className="py-3">
-                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">{sub.status}</span>
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">
+                                {sub.status === 'matched'
+                                  ? 'Matched — Awaiting Approval'
+                                  : sub.status === 'pending_review'
+                                    ? 'Needs Review'
+                                    : sub.status === 'approved'
+                                      ? 'Approved & Settled'
+                                      : sub.status}
+                              </span>
                             </td>
                             <td className="py-3 max-w-xs truncate text-slate-500">{sub.review_notes || '—'}</td>
                             <td className="py-3">
@@ -1100,7 +1118,15 @@ export default function PearlSocietyHome() {
                               {formatInrAmount(sub.extracted_amount, 'Not extracted')}
                             </td>
                             <td className="py-3">
-                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">{sub.status}</span>
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase">
+                                {sub.status === 'matched'
+                                  ? 'Matched — Awaiting Approval'
+                                  : sub.status === 'pending_review'
+                                    ? 'Needs Review'
+                                    : sub.status === 'approved'
+                                      ? 'Approved & Settled'
+                                      : sub.status}
+                              </span>
                             </td>
                             <td className="py-3">
                               <button
@@ -1124,13 +1150,13 @@ export default function PearlSocietyHome() {
             {adminTab === 'bank_feed' && (
               <div className="space-y-6">
                 <form onSubmit={handleBankImport} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
-                  <h3 className="text-base font-bold text-slate-900">Import Bank Statement (CSV or Text-Based PDF)</h3>
+                  <h3 className="text-base font-bold text-slate-900">Import Bank Statement (CSV, XLSX, PDF, or Screenshot)</h3>
                   <p className="text-xs text-slate-500">
-                    Only clearly identified credit transactions are imported. Scanned/image-only PDFs are rejected; export CSV from your bank portal if needed.
+                    Supports CSV, Excel (.xlsx), text or scanned PDFs (up to 25 pages), and statement screenshots (PNG/JPEG/WEBP) up to 10 MB. Only incoming credits are staged for review; debits are skipped.
                   </p>
                   <input
                     type="file"
-                    accept=".csv,text/csv,application/pdf"
+                    accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf,image/png,image/jpeg,image/webp"
                     onChange={(e) => setBankFile(e.target.files?.[0] || null)}
                     className="block w-full text-xs text-slate-600"
                   />
@@ -1159,6 +1185,7 @@ export default function PearlSocietyHome() {
                             <th className="pb-2">Type</th>
                             <th className="pb-2">Imported</th>
                             <th className="pb-2">Duplicates</th>
+                            <th className="pb-2">Skipped</th>
                             <th className="pb-2">Failed</th>
                             <th className="pb-2">Status</th>
                             <th className="pb-2">Confirmation</th>
@@ -1171,6 +1198,7 @@ export default function PearlSocietyHome() {
                               <td className="py-2.5 uppercase">{imp.source_type}</td>
                               <td className="py-2.5">{imp.transactions_imported}</td>
                               <td className="py-2.5">{imp.duplicates_skipped}</td>
+                              <td className="py-2.5">{imp.rows_skipped ?? 0}</td>
                               <td className="py-2.5">{imp.rows_failed}</td>
                               <td className="py-2.5">{imp.import_status}</td>
                               <td className="py-2.5">
@@ -1244,21 +1272,41 @@ export default function PearlSocietyHome() {
                                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">Confirmed • Unconsumed</span>
                               )}
                             </td>
-                            <td className="py-2.5">
+                            <td className="py-2.5 space-x-1.5">
                               {!bt.is_consumed && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingBankTx(bt);
-                                    setEditTxUtr(bt.raw_utr || bt.normalized_utr);
-                                    setEditTxAmount(String(bt.amount));
-                                    setEditTxDate(bt.transaction_date);
-                                    setEditTxPayer(bt.payer_name || '');
-                                  }}
-                                  className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                                >
-                                  Edit
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBankTx(bt);
+                                      setEditTxUtr(bt.raw_utr || bt.normalized_utr);
+                                      setEditTxAmount(String(bt.amount));
+                                      setEditTxDate(bt.transaction_date);
+                                      setEditTxPayer(bt.payer_name || '');
+                                    }}
+                                    className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Edit
+                                  </button>
+                                  {bt.is_confirmed === false && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        setBankImportFeedback(null);
+                                        try {
+                                          await deleteBankTransaction(societyId, bt.id);
+                                          setBankImportFeedback(`Removed staged bank transaction #${bt.id}.`);
+                                          await loadWorkspaceData();
+                                        } catch (err) {
+                                          setBankImportFeedback(err instanceof ApiError ? err.message : 'Failed to remove transaction');
+                                        }
+                                      }}
+                                      className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                                    >
+                                      Remove
+                                    </button>
+                                  )}
+                                </>
                               )}
                             </td>
                           </tr>

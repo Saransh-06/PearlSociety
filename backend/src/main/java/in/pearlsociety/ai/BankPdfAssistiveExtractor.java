@@ -87,7 +87,7 @@ public class BankPdfAssistiveExtractor {
     public BankPdfAssistiveExtractor(
             ObjectMapper objectMapper,
             @Value("${pearl.ai.gemini-api-key:}") String apiKey,
-            @Value("${pearl.ai.gemini-model:gemini-2.5-flash}") String model,
+            @Value("${pearl.ai.gemini-model:gemini-3.5-flash-lite}") String model,
             @Value("${pearl.ai.gemini-endpoint:https://generativelanguage.googleapis.com/v1beta}") String endpoint,
             @Value("${pearl.ai.gemini-timeout-seconds:25}") int timeoutSeconds,
             @Value("${pearl.ai.gemini-max-retries:2}") int maxRetries,
@@ -134,10 +134,11 @@ public class BankPdfAssistiveExtractor {
         }
 
         Map<String, Object> body = Map.of(
-                "contents", List.of(Map.of("parts", List.of(Map.of("text", sb.toString())))),
+                "contents", List.of(Map.of(
+                        "role", "user",
+                        "parts", List.of(Map.of("text", sb.toString())))),
                 "generationConfig", Map.of(
-                        "responseMimeType", "application/json",
-                        "temperature", 0.0));
+                        "responseMimeType", "application/json"));
 
         CallResult call = support.generateJson("bank_pdf_assistive_parse", body);
         if (!call.success()) {

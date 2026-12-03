@@ -40,9 +40,29 @@ public final class FileSniffer {
             throw new AuthException(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", "Bank statement exceeds 10 MB limit");
         }
         if (isPdf(bytes)) return "pdf";
+        if (isZip(bytes)) return "xlsx";
+        if (isPng(bytes)) return "png";
+        if (isJpeg(bytes)) return "jpg";
+        if (isWebp(bytes)) return "webp";
+        if (isLegacyOle2(bytes)) {
+            throw new AuthException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "INVALID_FORMAT",
+                    "Legacy binary .xls spreadsheets are not supported; please export as .xlsx, .csv, or .pdf");
+        }
         if (isTextCsv(bytes)) return "csv";
         throw new AuthException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "INVALID_FORMAT",
-                "Unsupported bank statement format. Allowed: CSV, PDF");
+                "Unsupported bank statement format. Allowed: CSV, XLSX, PDF, PNG, JPEG, WEBP");
+    }
+
+    public static String mimeTypeForStatementSource(String sourceType) {
+        return switch (sourceType) {
+            case "pdf" -> "application/pdf";
+            case "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "png" -> "image/png";
+            case "jpg" -> "image/jpeg";
+            case "webp" -> "image/webp";
+            case "csv" -> "text/csv";
+            default -> "application/octet-stream";
+        };
     }
 
     public static String extensionForMime(String mimeType) {
@@ -84,6 +104,16 @@ public final class FileSniffer {
         return b.length >= 5 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F' && b[4] == '-';
     }
 
+    private static boolean isZip(byte[] b) {
+        return b.length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 0x03 && b[3] == 0x04;
+    }
+
+    private static boolean isLegacyOle2(byte[] b) {
+        return b.length >= 8
+                && (b[0] & 0xFF) == 0xD0 && (b[1] & 0xFF) == 0xCF
+                && (b[2] & 0xFF) == 0x11 && (b[3] & 0xFF) == 0xE0;
+    }
+
     private static boolean isTextCsv(byte[] b) {
         int checkLen = Math.min(b.length, 4096);
         for (int i = 0; i < checkLen; i++) {
@@ -91,6 +121,6 @@ public final class FileSniffer {
             if (c == 0) return false; // binary NUL byte
         }
         String sample = new String(b, 0, checkLen, StandardCharsets.UTF_8);
-        return sample.contains(",") || sample.contains("\n") || sample.contains(";");
+        return sample.contains(",") || sample.contains("\n") || sample.contains(";") || sample.contains("\t");
     }
 }

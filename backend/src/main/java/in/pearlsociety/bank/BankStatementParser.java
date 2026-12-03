@@ -4,9 +4,14 @@ import in.pearlsociety.ai.BankPdfAssistiveExtractor;
 import in.pearlsociety.ai.BankPdfAssistiveExtractor.AmbiguousLine;
 import in.pearlsociety.ai.BankPdfAssistiveExtractor.AssistiveOutcome;
 import in.pearlsociety.ai.BankPdfAssistiveExtractor.AssistiveRow;
+import in.pearlsociety.ai.BankStatementVisionExtractor;
+import in.pearlsociety.ai.BankStatementVisionExtractor.VisionOutcome;
+import in.pearlsociety.ai.BankStatementVisionExtractor.VisionRow;
 import in.pearlsociety.payment.UtrNormalizer;
+import in.pearlsociety.storage.FileSniffer;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -47,21 +52,32 @@ public class BankStatementParser {
     private static final Pattern PDF_UTR_PATTERN = Pattern.compile("\\b(TXN[0-9A-Z]{6,24}|[0-9]{12,18}|(?:UPI|NEFT|RTGS|IMPS)[A-Z0-9]{6,22})\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern PDF_AMOUNT_PATTERN = Pattern.compile("(?:₹|Rs\\.?|INR)?\\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})|[0-9]+\\.[0-9]{2})\\b", Pattern.CASE_INSENSITIVE);
 
+    public static final int MAX_PDF_PAGES = 25;
+
     private final BankPdfAssistiveExtractor assistiveExtractor;
+    private final BankStatementVisionExtractor visionExtractor;
 
     public BankStatementParser() {
-        this(null);
+        this(null, null);
+    }
+
+    public BankStatementParser(BankPdfAssistiveExtractor assistiveExtractor) {
+        this(assistiveExtractor, null);
     }
 
     @Autowired
-    public BankStatementParser(BankPdfAssistiveExtractor assistiveExtractor) {
+    public BankStatementParser(
+            BankPdfAssistiveExtractor assistiveExtractor,
+            BankStatementVisionExtractor visionExtractor) {
         this.assistiveExtractor = assistiveExtractor;
+        this.visionExtractor = visionExtractor;
     }
 
     public record ParsedBankRow(
             String rawUtr,
             String normalizedUtr,
             BigDecimal amount,
+            String currency,
             LocalDate transactionDate,
             String payerName,
             String rawNarration,
@@ -79,10 +95,27 @@ public class BankStatementParser {
                 String payerName,
                 String rawNarration,
                 int sourceLineNumber,
+                Integer sourcePageNumber,
+                String parseSource,
+                String rawRowText,
+                String geminiModel,
+                BigDecimal extractionConfidence) {
+            this(rawUtr, normalizedUtr, amount, "INR", transactionDate, payerName, rawNarration,
+                    sourceLineNumber, sourcePageNumber, parseSource, rawRowText, geminiModel, extractionConfidence);
+        }
+
+        public ParsedBankRow(
+                String rawUtr,
+                String normalizedUtr,
+                BigDecimal amount,
+                LocalDate transactionDate,
+                String payerName,
+                String rawNarration,
+                int sourceLineNumber,
                 String parseSource,
                 String rawRowText,
                 String geminiModel) {
-            this(rawUtr, normalizedUtr, amount, transactionDate, payerName, rawNarration,
+            this(rawUtr, normalizedUtr, amount, "INR", transactionDate, payerName, rawNarration,
                     sourceLineNumber, null, parseSource, rawRowText, geminiModel, null);
         }
     }
@@ -91,134 +124,177 @@ public class BankStatementParser {
             List<ParsedBankRow> rows,
             List<String> warnings,
             int totalRowsParsed,
+            int rowsSkipped,
             int rowsFailed,
             boolean unreadablePdf,
+            boolean aiUnavailable,
             String parserMode,
             String geminiModel) {
+        public ParsedStatement(List<ParsedBankRow> rows, List<String> warnings, int totalRowsParsed, int rowsFailed, boolean unreadablePdf, String parserMode, String geminiModel) {
+            this(rows, warnings, totalRowsParsed, 0, rowsFailed, unreadablePdf, false, parserMode, geminiModel);
+        }
+
         public ParsedStatement(List<ParsedBankRow> rows, List<String> warnings, int totalRowsParsed, int rowsFailed, boolean unreadablePdf) {
-            this(rows, warnings, totalRowsParsed, rowsFailed, unreadablePdf, "deterministic_csv", null);
+            this(rows, warnings, totalRowsParsed, 0, rowsFailed, unreadablePdf, false, "deterministic_csv", null);
         }
     }
 
     public ParsedStatement parse(byte[] bytes, String sourceType) {
-        if ("csv".equals(sourceType)) {
-            return parseCsv(bytes);
+        return switch (sourceType) {
+            case "csv" -> parseCsv(bytes);
+            case "xlsx" -> parseXlsx(bytes);
+            case "pdf" -> parsePdf(bytes);
+            case "png", "jpg", "webp" -> parseImageStatement(bytes, FileSniffer.mimeTypeForStatementSource(sourceType));
+            default -> throw new IllegalArgumentException("Unsupported sourceType: " + sourceType);
+        };
+    }
+
+    ParsedStatement parseXlsx(byte[] bytes) {
+        List<List<String>> sheetRows = XlsxStatementReader.readFirstSheetRows(bytes);
+        return parseTabularRows(sheetRows, "deterministic_xlsx");
+    }
+
+    ParsedStatement parseImageStatement(byte[] bytes, String mimeType) {
+        if (visionExtractor == null) {
+            return new ParsedStatement(List.of(),
+                    List.of("AI statement extraction is not configured for image statements; upload CSV, XLSX, or text-based PDF."),
+                    0, 0, 0, true, true, "vision_image", null);
         }
-        if ("pdf".equals(sourceType)) {
-            return parsePdf(bytes);
-        }
-        throw new IllegalArgumentException("Unsupported sourceType: " + sourceType);
+        VisionOutcome outcome = visionExtractor.extractStatement(bytes, mimeType);
+        return toVisionParsedStatement(outcome, "gemini_vision_image");
     }
 
     ParsedStatement parseCsv(byte[] bytes) {
-        List<ParsedBankRow> rows = new ArrayList<>();
-        List<String> warnings = new ArrayList<>();
-        int totalRows = 0;
-        int failed = 0;
-
+        List<List<String>> tableRows = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8))) {
             String headerLine = reader.readLine();
             if (headerLine == null || headerLine.isBlank()) {
-                return new ParsedStatement(rows, List.of("CSV file has no header row"), 0, 0, false, "deterministic_csv", null);
+                return new ParsedStatement(List.of(), List.of("CSV file has no header row"), 0, 0, 0, false, false, "deterministic_csv", null);
             }
             if (!headerLine.isEmpty() && headerLine.charAt(0) == '\uFEFF') {
                 headerLine = headerLine.substring(1);
             }
-            List<String> headers = splitCsvLine(headerLine);
-            Map<String, Integer> colIndex = new HashMap<>();
-            for (int i = 0; i < headers.size(); i++) {
-                colIndex.put(headers.get(i).trim().toLowerCase(Locale.ROOT), i);
-            }
-
-            int utrCol = findCol(colIndex, "utr", "reference no", "ref no", "txn id", "transaction id", "cheque/ref no", "utr no");
-            int creditCol = findCol(colIndex, "credit", "deposit", "credit (inr)", "deposit amt", "cr");
-            int debitCol = findCol(colIndex, "debit", "withdrawal", "debit (inr)", "dr");
-            int amountCol = findCol(colIndex, "amount", "txn amount");
-            int typeCol = findCol(colIndex, "type", "dr/cr", "txn type");
-            int dateCol = findCol(colIndex, "date", "transaction date", "value date", "post date", "txn date");
-            int payerCol = findCol(colIndex, "payer name", "payer");
-            int narrationCol = findCol(colIndex, "narration", "description", "particulars", "remarks");
-
-            if (utrCol < 0 || dateCol < 0 || (creditCol < 0 && amountCol < 0)) {
-                return new ParsedStatement(rows, List.of("CSV missing required columns (UTR, Date, and Credit/Amount)"),
-                        0, 1, false, "deterministic_csv", null);
-            }
-
+            char delimiter = detectDelimiter(headerLine);
+            tableRows.add(splitDelimitedLine(headerLine, delimiter));
             String line;
-            int lineNum = 1;
             while ((line = reader.readLine()) != null) {
-                lineNum++;
                 if (line.isBlank()) continue;
-                totalRows++;
-                List<String> cols = splitCsvLine(line);
-
-                String rawUtr = getCol(cols, utrCol);
-                String rawDate = getCol(cols, dateCol);
-                String payer = getCol(cols, payerCol);
-                String narration = getCol(cols, narrationCol);
-
-                BigDecimal debitAmt = parsePositiveAmountOrNull(getCol(cols, debitCol));
-                BigDecimal creditAmt = creditCol >= 0
-                        ? parsePositiveAmountOrNull(getCol(cols, creditCol))
-                        : null;
-
-                if (creditCol >= 0 && debitCol >= 0 && debitAmt != null && creditAmt != null) {
-                    failed++;
-                    warnings.add("Row " + lineNum + ": ambiguous row has both credit and debit amounts; skipped");
-                    continue;
-                }
-                if (debitAmt != null && creditAmt == null) {
-                    continue; // Debit row skipped
-                }
-
-                BigDecimal amount = creditAmt;
-                if (amount == null && amountCol >= 0) {
-                    String typeVal = getCol(cols, typeCol).toUpperCase(Locale.ROOT);
-                    if (typeVal.equals("DR") || typeVal.equals("DEBIT")) {
-                        continue;
-                    }
-                    String rawAmt = getCol(cols, amountCol);
-                    if (rawAmt.startsWith("-")) {
-                        continue;
-                    }
-                    amount = parsePositiveAmountOrNull(rawAmt);
-                }
-
-                if (amount == null) {
-                    if (creditCol >= 0 && getCol(cols, creditCol).isBlank()) {
-                        continue;
-                    }
-                    failed++;
-                    warnings.add("Row " + lineNum + ": missing or invalid credit amount");
-                    continue;
-                }
-
-                String normalizedUtr = UtrNormalizer.normalize(rawUtr);
-                if (!UtrNormalizer.isValidLength(normalizedUtr)) {
-                    failed++;
-                    warnings.add("Row " + lineNum + ": missing or invalid UTR '" + rawUtr + "'");
-                    continue;
-                }
-
-                LocalDate txDate = parseDate(rawDate);
-                if (txDate == null) {
-                    failed++;
-                    warnings.add("Row " + lineNum + ": unparseable date '" + rawDate + "'");
-                    continue;
-                }
-
-                String effectivePayer = payer.isBlank() ? truncate(narration, 255) : truncate(payer, 255);
-                rows.add(new ParsedBankRow(rawUtr.trim(), normalizedUtr, amount, txDate,
-                        effectivePayer.isBlank() ? null : effectivePayer,
-                        narration.isBlank() ? null : narration,
-                        lineNum, "deterministic", truncate(line, 500), null));
+                tableRows.add(splitDelimitedLine(line, delimiter));
             }
         } catch (Exception e) {
-            warnings.add("CSV parse error: " + e.getMessage());
-            failed++;
+            return new ParsedStatement(List.of(), List.of("CSV parse error: " + e.getMessage()), 0, 0, 1, false, false, "deterministic_csv", null);
+        }
+        return parseTabularRows(tableRows, "deterministic_csv");
+    }
+
+    private ParsedStatement parseTabularRows(List<List<String>> tableRows, String parserMode) {
+        List<ParsedBankRow> rows = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        int totalRows = 0;
+        int skipped = 0;
+        int failed = 0;
+
+        if (tableRows == null || tableRows.isEmpty()) {
+            return new ParsedStatement(rows, List.of("Statement file has no header row"), 0, 0, 0, false, false, parserMode, null);
         }
 
-        return new ParsedStatement(rows, warnings, totalRows, failed, false, "deterministic_csv", null);
+        List<String> headers = tableRows.getFirst();
+        Map<String, Integer> colIndex = new HashMap<>();
+        for (int i = 0; i < headers.size(); i++) {
+            colIndex.put(headers.get(i).trim().toLowerCase(Locale.ROOT), i);
+        }
+
+        int utrCol = findCol(colIndex, "utr", "reference no", "ref no", "txn id", "transaction id", "cheque/ref no", "utr no");
+        int creditCol = findCol(colIndex, "credit", "deposit", "credit (inr)", "deposit amt", "cr");
+        int debitCol = findCol(colIndex, "debit", "withdrawal", "debit (inr)", "dr");
+        int amountCol = findCol(colIndex, "amount", "txn amount");
+        int typeCol = findCol(colIndex, "type", "dr/cr", "txn type");
+        int dateCol = findCol(colIndex, "date", "transaction date", "value date", "post date", "txn date");
+        int payerCol = findCol(colIndex, "payer name", "payer");
+        int narrationCol = findCol(colIndex, "narration", "description", "particulars", "remarks");
+        int currencyCol = findCol(colIndex, "currency", "ccy");
+
+        if (utrCol < 0 || dateCol < 0 || (creditCol < 0 && amountCol < 0)) {
+            return new ParsedStatement(rows, List.of("Statement missing required columns (UTR, Date, and Credit/Amount)"),
+                    0, 0, 1, false, false, parserMode, null);
+        }
+
+        for (int i = 1; i < tableRows.size(); i++) {
+            int lineNum = i + 1;
+            List<String> cols = tableRows.get(i);
+            if (cols.stream().allMatch(String::isBlank)) continue;
+            totalRows++;
+
+            String rawUtr = getCol(cols, utrCol);
+            String rawDate = getCol(cols, dateCol);
+            String payer = getCol(cols, payerCol);
+            String narration = getCol(cols, narrationCol);
+            String currency = currencyCol >= 0 ? getCol(cols, currencyCol).toUpperCase(Locale.ROOT) : "INR";
+            if (currency.isBlank() || currency.length() > 10) currency = "INR";
+
+            BigDecimal debitAmt = parsePositiveAmountOrNull(getCol(cols, debitCol));
+            BigDecimal creditAmt = creditCol >= 0
+                    ? parsePositiveAmountOrNull(getCol(cols, creditCol))
+                    : null;
+
+            if (creditCol >= 0 && debitCol >= 0 && debitAmt != null && creditAmt != null) {
+                failed++;
+                warnings.add("Row " + lineNum + ": ambiguous row has both credit and debit amounts; skipped");
+                continue;
+            }
+            if (debitAmt != null && creditAmt == null) {
+                skipped++;
+                continue; // Debit row skipped
+            }
+
+            BigDecimal amount = creditAmt;
+            if (amount == null && amountCol >= 0) {
+                String typeVal = getCol(cols, typeCol).toUpperCase(Locale.ROOT);
+                if (typeVal.equals("DR") || typeVal.equals("DEBIT")) {
+                    skipped++;
+                    continue;
+                }
+                String rawAmt = getCol(cols, amountCol);
+                if (rawAmt.startsWith("-")) {
+                    skipped++;
+                    continue;
+                }
+                amount = parsePositiveAmountOrNull(rawAmt);
+            }
+
+            if (amount == null) {
+                if (creditCol >= 0 && getCol(cols, creditCol).isBlank()) {
+                    skipped++;
+                    continue;
+                }
+                failed++;
+                warnings.add("Row " + lineNum + ": missing or invalid credit amount");
+                continue;
+            }
+
+            String normalizedUtr = UtrNormalizer.normalize(rawUtr);
+            if (!UtrNormalizer.isValidLength(normalizedUtr)) {
+                failed++;
+                warnings.add("Row " + lineNum + ": missing or invalid UTR '" + rawUtr + "'");
+                continue;
+            }
+
+            LocalDate txDate = parseDate(rawDate);
+            if (txDate == null) {
+                failed++;
+                warnings.add("Row " + lineNum + ": unparseable date '" + rawDate + "'");
+                continue;
+            }
+
+            String effectivePayer = payer.isBlank() ? truncate(narration, 255) : truncate(payer, 255);
+            String rawLine = String.join(",", cols);
+            rows.add(new ParsedBankRow(rawUtr.trim(), normalizedUtr, amount, currency, txDate,
+                    effectivePayer.isBlank() ? null : effectivePayer,
+                    narration.isBlank() ? null : narration,
+                    lineNum, null, "deterministic", truncate(rawLine, 500), null, new BigDecimal("1.000")));
+        }
+
+        return new ParsedStatement(rows, warnings, totalRows, skipped, failed, false, false, parserMode, null);
     }
 
     ParsedStatement parsePdf(byte[] bytes) {
@@ -226,15 +302,21 @@ public class BankStatementParser {
         List<String> warnings = new ArrayList<>();
         List<AmbiguousLine> ambiguousLines = new ArrayList<>();
         int totalRows = 0;
+        int skipped = 0;
         int failed = 0;
         boolean hasExtractableText = false;
+        int pageCount = 1;
 
         try (PDDocument doc = Loader.loadPDF(bytes)) {
             PDFTextStripper stripper = new PDFTextStripper();
-            int pageCount = Math.max(1, doc.getNumberOfPages());
+            pageCount = Math.max(1, doc.getNumberOfPages());
+            int pagesToRead = Math.min(pageCount, MAX_PDF_PAGES);
+            if (pageCount > MAX_PDF_PAGES) {
+                warnings.add("PDF has " + pageCount + " pages; processed first " + MAX_PDF_PAGES + " pages. Split larger statements or export CSV/XLSX.");
+            }
             int globalLineNumber = 0;
 
-            for (int page = 1; page <= pageCount; page++) {
+            for (int page = 1; page <= pagesToRead; page++) {
                 stripper.setStartPage(page);
                 stripper.setEndPage(page);
                 String text = stripper.getText(doc);
@@ -264,6 +346,7 @@ public class BankStatementParser {
                     totalRows++;
 
                     if (upper.contains(" DR ") || upper.endsWith(" DR") || upper.contains("DEBIT") || upper.contains("WDL")) {
+                        skipped++;
                         continue; // Skip debits
                     }
 
@@ -306,19 +389,31 @@ public class BankStatementParser {
                         continue;
                     }
 
-                    rows.add(new ParsedBankRow(rawUtr.trim(), normalizedUtr, amount, txDate, null,
+                    rows.add(new ParsedBankRow(rawUtr.trim(), normalizedUtr, amount, "INR", txDate, null,
                             truncate(line, 500), globalLineNumber, page, "deterministic",
                             truncate(line, 500), null, new BigDecimal("1.000")));
                 }
             }
 
             if (!hasExtractableText) {
+                if (pageCount > MAX_PDF_PAGES) {
+                    return new ParsedStatement(rows,
+                            List.of("Scanned PDF has " + pageCount + " pages (max " + MAX_PDF_PAGES + " pages for OCR); split the PDF or export CSV/XLSX."),
+                            0, 0, 0, true, false, "scanned_pdf", null);
+                }
+                if (visionExtractor != null) {
+                    VisionOutcome outcome = visionExtractor.extractStatement(bytes, "application/pdf");
+                    return toVisionParsedStatement(outcome, "gemini_vision_pdf");
+                }
                 return new ParsedStatement(rows, List.of("PDF contains no extractable text (likely scanned/image-based); manual review required"),
-                        0, 0, true, "deterministic_pdf", null);
+                        0, 0, 0, true, true, "deterministic_pdf", null);
             }
+        } catch (InvalidPasswordException e) {
+            return new ParsedStatement(rows, List.of("PDF is password-protected/encrypted; upload an unlocked PDF or CSV/XLSX export."),
+                    0, 0, 0, true, false, "deterministic_pdf", null);
         } catch (Exception e) {
             return new ParsedStatement(rows, List.of("Unable to read PDF: " + e.getMessage()),
-                    0, 0, true, "deterministic_pdf", null);
+                    0, 0, 0, true, false, "deterministic_pdf", null);
         }
 
         String parserMode = "deterministic_pdf";
@@ -332,7 +427,7 @@ public class BankStatementParser {
                 }
                 for (AssistiveRow ar : outcome.acceptedCredits()) {
                     rows.add(new ParsedBankRow(
-                            ar.rawUtr(), ar.normalizedUtr(), ar.amount(), ar.transactionDate(),
+                            ar.rawUtr(), ar.normalizedUtr(), ar.amount(), "INR", ar.transactionDate(),
                             ar.payerName(), ar.narration(), ar.lineNumber(), ar.pageNumber(),
                             "gemini_assistive", ar.rawText(), geminiModel,
                             BigDecimal.valueOf(ar.confidence())));
@@ -348,7 +443,38 @@ public class BankStatementParser {
             }
         }
 
-        return new ParsedStatement(rows, warnings, totalRows, failed, false, parserMode, geminiModel);
+        return new ParsedStatement(rows, warnings, totalRows, skipped, failed, false, false, parserMode, geminiModel);
+    }
+
+    private ParsedStatement toVisionParsedStatement(VisionOutcome outcome, String parserMode) {
+        List<ParsedBankRow> rows = new ArrayList<>(outcome.acceptedCredits().size());
+        for (VisionRow vr : outcome.acceptedCredits()) {
+            rows.add(new ParsedBankRow(
+                    vr.rawUtr(),
+                    vr.normalizedUtr(),
+                    vr.amount(),
+                    vr.currency(),
+                    vr.transactionDate(),
+                    vr.payerName(),
+                    vr.narration(),
+                    vr.rowNumber(),
+                    vr.pageNumber(),
+                    "gemini_vision",
+                    vr.rawText(),
+                    outcome.modelUsed(),
+                    BigDecimal.valueOf(vr.confidence())));
+        }
+        boolean unreadable = rows.isEmpty() && outcome.aiUnavailable();
+        return new ParsedStatement(
+                rows,
+                outcome.warnings(),
+                outcome.totalRowsObserved(),
+                outcome.rowsSkippedDebit(),
+                outcome.rowsFailed(),
+                unreadable,
+                outcome.aiUnavailable(),
+                parserMode,
+                outcome.modelUsed());
     }
 
     private static int findCol(Map<String, Integer> colIndex, String... aliases) {
@@ -387,7 +513,20 @@ public class BankStatementParser {
         return null;
     }
 
-    private static List<String> splitCsvLine(String line) {
+    private static char detectDelimiter(String headerLine) {
+        int commas = 0, semis = 0, tabs = 0;
+        for (int i = 0; i < headerLine.length(); i++) {
+            char c = headerLine.charAt(i);
+            if (c == ',') commas++;
+            else if (c == ';') semis++;
+            else if (c == '\t') tabs++;
+        }
+        if (tabs > commas && tabs >= semis) return '\t';
+        if (semis > commas) return ';';
+        return ',';
+    }
+
+    private static List<String> splitDelimitedLine(String line, char delimiter) {
         List<String> fields = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         boolean inQuotes = false;
@@ -400,7 +539,7 @@ public class BankStatementParser {
                 } else {
                     inQuotes = !inQuotes;
                 }
-            } else if (c == ',' && !inQuotes) {
+            } else if (c == delimiter && !inQuotes) {
                 fields.add(current.toString());
                 current.setLength(0);
             } else {

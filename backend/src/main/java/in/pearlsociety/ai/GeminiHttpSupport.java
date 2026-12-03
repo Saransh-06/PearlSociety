@@ -56,7 +56,7 @@ public class GeminiHttpSupport {
         this.objectMapper = objectMapper;
         this.httpClient = httpClient;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
-        this.model = (model == null || model.isBlank()) ? "gemini-2.5-flash" : model.trim();
+        this.model = (model == null || model.isBlank()) ? "gemini-3.5-flash-lite" : model.trim();
         this.endpoint = (endpoint == null || endpoint.isBlank())
                 ? "https://generativelanguage.googleapis.com/v1beta"
                 : endpoint.trim();
@@ -111,7 +111,7 @@ public class GeminiHttpSupport {
 
                 if (code >= 200 && code < 300) {
                     JsonNode root = objectMapper.readTree(response.body());
-                    String text = root.path("candidates").path(0).path("content").path("parts").path(0).path("text").asText(null);
+                    String text = extractCandidateText(root);
                     log.info("Gemini usage op={} model={} status={} attempts={} latencyMs={}",
                             operation, model, code, attempts, latencyMs);
                     if (text == null || text.isBlank()) {
@@ -127,9 +127,12 @@ public class GeminiHttpSupport {
 
                 log.warn("Gemini API error op={} model={} status={} attempts={} latencyMs={}",
                         operation, model, code, attempts, latencyMs);
-                String reason = code == 404
-                        ? "AI model unavailable (HTTP 404); verify GEMINI_MODEL configuration and review manually"
-                        : "AI service returned HTTP " + code;
+                String reason = switch (code) {
+                    case 404 -> "AI model unavailable (HTTP 404); verify GEMINI_MODEL configuration and review manually";
+                    case 401, 403 -> "AI service authentication failed (HTTP " + code + "); verify GEMINI_API_KEY configuration and review manually";
+                    case 429 -> "AI service rate limit exceeded (HTTP 429); routed to manual review";
+                    default -> "AI service returned HTTP " + code;
+                };
                 return CallResult.failure(code, reason);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
@@ -168,6 +171,39 @@ public class GeminiHttpSupport {
         }
         requestTimestamps.addLast(now);
         return true;
+    }
+
+    private static String extractCandidateText(JsonNode root) {
+        JsonNode parts = root.path("candidates").path(0).path("content").path("parts");
+        if (!parts.isArray() || parts.isEmpty()) {
+            return null;
+        }
+        String fallback = null;
+        for (JsonNode part : parts) {
+            String t = part.path("text").asText(null);
+            if (t == null || t.isBlank()) {
+                continue;
+            }
+            if (!part.path("thought").asBoolean(false)) {
+                return stripMarkdownJsonFence(t);
+            }
+            fallback = t;
+        }
+        return fallback != null ? stripMarkdownJsonFence(fallback) : null;
+    }
+
+    private static String stripMarkdownJsonFence(String raw) {
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("```")) {
+            int firstNewline = trimmed.indexOf('\n');
+            if (firstNewline > 0) {
+                trimmed = trimmed.substring(firstNewline + 1);
+            }
+            if (trimmed.endsWith("```")) {
+                trimmed = trimmed.substring(0, trimmed.length() - 3);
+            }
+        }
+        return trimmed.trim();
     }
 
     private static boolean isRetryableStatus(int code) {

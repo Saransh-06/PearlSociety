@@ -64,7 +64,7 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
             ObjectMapper objectMapper,
             @Value("${pearl.ai.gemini-extraction-enabled:true}") boolean extractionEnabled,
             @Value("${pearl.ai.gemini-api-key:}") String apiKey,
-            @Value("${pearl.ai.gemini-model:gemini-2.5-flash}") String model,
+            @Value("${pearl.ai.gemini-model:gemini-3.5-flash-lite}") String model,
             @Value("${pearl.ai.gemini-endpoint:https://generativelanguage.googleapis.com/v1beta}") String endpoint,
             @Value("${pearl.ai.gemini-timeout-seconds:25}") int timeoutSeconds,
             @Value("${pearl.ai.gemini-max-retries:2}") int maxRetries,
@@ -123,14 +123,15 @@ public class GeminiPaymentExtractor implements PaymentExtractor {
 
         // Send only the uploaded proof document and extraction instructions (no resident/bank details).
         Map<String, Object> body = Map.of(
-                "contents", List.of(Map.of("parts", List.of(
-                        Map.of("text", PROMPT),
-                        Map.of("inline_data", Map.of(
-                                "mime_type", mimeType,
-                                "data", Base64.getEncoder().encodeToString(fileBytes)))))),
+                "contents", List.of(Map.of(
+                        "role", "user",
+                        "parts", List.of(
+                                Map.of("text", PROMPT),
+                                Map.of("inlineData", Map.of(
+                                        "mimeType", mimeType,
+                                        "data", Base64.getEncoder().encodeToString(fileBytes)))))),
                 "generationConfig", Map.of(
-                        "responseMimeType", "application/json",
-                        "temperature", 0.1));
+                        "responseMimeType", "application/json"));
 
         CallResult call = support.generateJson("proof_extraction", body);
         if (!call.success()) {

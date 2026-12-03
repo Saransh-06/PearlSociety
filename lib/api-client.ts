@@ -253,12 +253,14 @@ export interface AdminFlatSummary {
 
 export interface BankImportRecord {
   id: number;
-  source_type: 'csv' | 'pdf';
+  source_type: 'csv' | 'xlsx' | 'pdf' | 'png' | 'jpg' | 'webp';
   original_filename: string;
   total_rows_parsed: number;
   transactions_imported: number;
   duplicates_skipped: number;
+  rows_skipped?: number;
   rows_failed: number;
+  parse_warnings?: string[] | string | null;
   import_status: string;
   confirmed_at?: string | null;
   confirmed_by?: number | null;
@@ -272,6 +274,7 @@ export interface BankTransactionRecord {
   normalized_utr: string;
   raw_utr: string;
   amount: number;
+  currency?: string;
   transaction_date: string;
   payer_name?: string;
   raw_narration?: string;
@@ -700,9 +703,11 @@ export function importBankStatement(societyId: number, file: File) {
     total_rows_parsed: number;
     transactions_imported: number;
     duplicates_skipped: number;
+    rows_skipped?: number;
     rows_failed: number;
     newly_matched_submissions: number;
     awaiting_confirmation?: boolean;
+    ai_unavailable?: boolean;
     import_status: string;
     warnings: string[];
   }>(`/admin/societies/${societyId}/bank-statements/import`, {
@@ -731,6 +736,13 @@ export function updateBankTransaction(
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
+}
+
+export function deleteBankTransaction(societyId: number, txId: number) {
+  return apiRequest<{ deleted: boolean; id: number; import_id: number | null }>(
+    `/admin/societies/${societyId}/bank-transactions/${txId}`,
+    { method: 'DELETE' }
+  );
 }
 
 export function fetchBankStatements(societyId: number, page = 1, pageSize = 10): Promise<PaginatedResult<BankImportRecord>> {

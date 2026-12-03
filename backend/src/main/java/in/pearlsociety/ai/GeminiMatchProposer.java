@@ -80,7 +80,7 @@ public class GeminiMatchProposer {
     public GeminiMatchProposer(
             ObjectMapper objectMapper,
             @Value("${pearl.ai.gemini-api-key:}") String apiKey,
-            @Value("${pearl.ai.gemini-model:gemini-2.5-flash}") String model,
+            @Value("${pearl.ai.gemini-model:gemini-3.5-flash-lite}") String model,
             @Value("${pearl.ai.gemini-endpoint:https://generativelanguage.googleapis.com/v1beta}") String endpoint,
             @Value("${pearl.ai.gemini-timeout-seconds:25}") int timeoutSeconds,
             @Value("${pearl.ai.gemini-max-retries:2}") int maxRetries,
@@ -119,11 +119,12 @@ public class GeminiMatchProposer {
                     "bank_transactions", bankTransactions));
 
             Map<String, Object> body = Map.of(
-                    "contents", List.of(Map.of("parts", List.of(
-                            Map.of("text", SYSTEM_PROMPT + "\nCandidates:\n" + inputJson)))),
+                    "contents", List.of(Map.of(
+                            "role", "user",
+                            "parts", List.of(
+                                    Map.of("text", SYSTEM_PROMPT + "\nCandidates:\n" + inputJson)))),
                     "generationConfig", Map.of(
-                            "responseMimeType", "application/json",
-                            "temperature", 0.0));
+                            "responseMimeType", "application/json"));
 
             CallResult call = support.generateJson("match_proposal", body);
             if (!call.success()) {

@@ -93,6 +93,18 @@ public class BankAdminController {
                 request.getHeader("X-Request-Id"));
     }
 
+    @DeleteMapping("/bank-transactions/{txId}")
+    public ApiResponse<?> deleteTransaction(
+            Authentication auth,
+            @PathVariable long societyId,
+            @PathVariable long txId,
+            HttpServletRequest request) {
+        long actorId = ((Number) auth.getPrincipal()).longValue();
+        return ApiResponse.ok(bankImportService.deleteUnconfirmedBankTransaction(
+                actorId, societyId, txId, request.getHeader("X-Request-Id"), request.getRemoteAddr()),
+                request.getHeader("X-Request-Id"));
+    }
+
     @PostMapping("/bank-statements/{importId}/retry-reconcile")
     public ApiResponse<?> retryReconcile(
             Authentication auth,

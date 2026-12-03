@@ -114,7 +114,7 @@ pearl:
   ai:
     gemini-extraction-enabled: ${GEMINI_EXTRACTION_ENABLED:true}
     gemini-api-key: ${GEMINI_API_KEY:}
-    gemini-model: ${GEMINI_MODEL:gemini-2.5-flash}
+    gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
     gemini-endpoint: ${GEMINI_ENDPOINT:https://generativelanguage.googleapis.com/v1beta}
     gemini-timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:25}
     gemini-max-retries: ${GEMINI_MAX_RETRIES:2}

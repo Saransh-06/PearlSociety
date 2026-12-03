@@ -125,8 +125,8 @@ class BankImportAndMatchingWorkflowTest {
 
         assertEquals(0, result.get("transactions_imported"));
         assertEquals(1, result.get("duplicates_skipped"));
-        assertEquals(true, result.get("awaiting_confirmation"));
-        assertEquals("completed", result.get("import_status"));
+        assertEquals(false, result.get("awaiting_confirmation"));
+        assertEquals("completed_with_warnings", result.get("import_status"));
         verifyNoInteractions(reconciliationService);
     }
 

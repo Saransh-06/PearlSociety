@@ -430,7 +430,7 @@ export function ScreenshotModal({
                   className="w-full flex items-center justify-center space-x-1.5 rounded-xl bg-emerald-600 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <Check className="h-4 w-4" />
-                  <span>Approve & Credit Ledger</span>
+                  <span>Approve &amp; Settle Ledger</span>
                 </button>
                 {selectedBankTxId === '' && (
                   <p className="text-[11px] text-slate-500 text-center">

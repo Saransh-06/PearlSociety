@@ -252,4 +252,45 @@ class GeminiAiWorkflowTest {
         assertEquals("Pearl Society", outcome.result().recipient());
         assertEquals(java.time.LocalTime.of(14, 22), outcome.result().transactionTime());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void geminiPaymentExtractor_gemini35FlashLitePayload_omitsUnsupportedTemperatureAndUsesUserRole() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        HttpResponse<String> resp = mock(HttpResponse.class);
+        when(resp.statusCode()).thenReturn(200);
+        when(resp.body()).thenReturn("""
+                {"candidates":[{"content":{"parts":[{"text":"{\\"amount\\": 27.00, \\"utr\\": null, \\"transaction_date\\": null, \\"confidence\\": \\"low\\"}"}]}}]}
+                """);
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(resp);
+
+        GeminiPaymentExtractor extractor = new GeminiPaymentExtractor(
+                mapper, http, "test-key", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta");
+        ExtractionOutcome outcome = extractor.extract(new byte[]{1, 2, 3}, "image/png", null);
+
+        assertTrue(outcome.success());
+        assertEquals(0, new BigDecimal("27.00").compareTo(outcome.result().amount()));
+        assertNull(outcome.result().utr());
+        assertNull(outcome.result().transactionDate());
+
+        org.mockito.ArgumentCaptor<HttpRequest> cap = org.mockito.ArgumentCaptor.forClass(HttpRequest.class);
+        verify(http).send(cap.capture(), any());
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+                cap.getValue().uri().toString());
+        assertEquals("test-key", cap.getValue().headers().firstValue("x-goog-api-key").orElse(null));
+
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(4096);
+        cap.getValue().bodyPublisher().orElseThrow().subscribe(new java.util.concurrent.Flow.Subscriber<>() {
+            @Override public void onSubscribe(java.util.concurrent.Flow.Subscription s) { s.request(Long.MAX_VALUE); }
+            @Override public void onNext(java.nio.ByteBuffer item) { buf.put(item); }
+            @Override public void onError(Throwable t) {}
+            @Override public void onComplete() {}
+        });
+        String sentJson = new String(buf.array(), 0, buf.position(), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(sentJson.contains("\"role\":\"user\""));
+        assertTrue(sentJson.contains("\"responseMimeType\":\"application/json\""));
+        assertFalse(sentJson.contains("\"temperature\""));
+        assertFalse(sentJson.contains("\"topP\""));
+        assertFalse(sentJson.contains("\"topK\""));
+    }
 }
