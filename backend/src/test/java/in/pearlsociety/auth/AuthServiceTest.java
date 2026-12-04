@@ -261,7 +261,7 @@ class AuthServiceTest {
                 "127.0.0.1");
 
         verify(jdbc).update(contains("INSERT INTO pending_resident_signups"),
-                anyString(), eq("alice@example.com"), eq("Alice"), isNull(), eq(1L), eq(2L), eq(4L), any());
+                anyString(), eq("alice@example.com"), eq("Alice"), isNull(), eq(1L), eq(2L), eq(4L), isNull(), any());
         verify(mailer).send(eq("alice@example.com"), argThat(c -> c.matches("\\d{6}")), eq("signup_verification"));
     }
 

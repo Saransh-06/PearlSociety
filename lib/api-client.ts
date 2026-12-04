@@ -459,6 +459,7 @@ export function residentSignup(payload: {
   building_id?: number;
   flat_id?: number;
   flat_unit_number?: string;
+  password?: string;
 }) {
   return apiRequest<{ message: string; expires_in_seconds: number; resend_cooldown_seconds: number }>(
     '/auth/resident/signup',

@@ -4,6 +4,8 @@ import in.pearlsociety.auth.AuthDtos.ResidentForgotPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentLoginRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentResetPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentSetPasswordRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentSignupRequest;
+import in.pearlsociety.auth.AuthDtos.VerifyOtpRequest;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -172,5 +174,97 @@ class ResidentPasswordAuthMySqlTest {
                 authService.residentLogin(new ResidentLoginRequest(email, "BadPassword!"), "127.0.0.1"));
         assertEquals(HttpStatus.LOCKED, locked.status());
         assertEquals("ACCOUNT_LOCKED", locked.code());
+    }
+
+    @Test
+    void residentSignupWithPassword_requiresOtpBeforeLoginAndPreventsOverwriteOnRetry() {
+        Assumptions.assumeTrue(dbReady, "Local MySQL not available");
+
+        AtomicReference<String> lastOtp = new AtomicReference<>();
+        doAnswer(inv -> {
+            SimpleMailMessage msg = inv.getArgument(0);
+            Matcher m = OTP_PATTERN.matcher(msg.getText() == null ? "" : msg.getText());
+            if (m.find()) lastOtp.set(m.group(1));
+            return null;
+        }).when(mailSender).send(any(SimpleMailMessage.class));
+
+        KeyHolder socKey = new GeneratedKeyHolder();
+        jdbc.update(conn -> {
+            PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO societies (name, slug, active) VALUES ('Signup Test CHS', 'signup-test-chs', TRUE)",
+                    new String[]{"id"});
+            return ps;
+        }, socKey);
+        long societyId = socKey.getKey().longValue();
+
+        KeyHolder flatKey = new GeneratedKeyHolder();
+        jdbc.update(conn -> {
+            PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO flats (society_id, unit_number, floor_number, monthly_maintenance) VALUES (?, 'S-101', 1, 1500.00)",
+                    new String[]{"id"});
+            ps.setLong(1, societyId);
+            return ps;
+        }, flatKey);
+        long flatId = flatKey.getKey().longValue();
+
+        String email = "new.resident.signup@pearlsociety.test";
+
+        // 1. Weak password rejected
+        AuthException weakEx = assertThrows(AuthException.class, () ->
+                authService.residentSignup(new ResidentSignupRequest(
+                        "New Resident", email, null, societyId, null, flatId, "S-101", "short"), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, weakEx.status());
+        assertEquals("WEAK_PASSWORD", weakEx.code());
+
+        // 2. Valid signup stores Argon2id hash in pending_resident_signups (never plaintext)
+        authService.residentSignup(new ResidentSignupRequest(
+                "New Resident", email, null, societyId, null, flatId, "S-101", "SignupPass#2026"), "127.0.0.1");
+        String pendingHash = jdbc.queryForObject(
+                "SELECT password_hash FROM pending_resident_signups WHERE normalized_email = ?",
+                String.class, email);
+        assertNotNull(pendingHash);
+        assertTrue(pendingHash.startsWith("$argon2id$"));
+        assertNotEquals("SignupPass#2026", pendingHash);
+
+        // 3. Cannot log in before OTP verification
+        AuthException beforeOtp = assertThrows(AuthException.class, () ->
+                authService.residentLogin(new ResidentLoginRequest(email, "SignupPass#2026"), "127.0.0.1"));
+        assertEquals(HttpStatus.UNAUTHORIZED, beforeOtp.status());
+
+        // 4. Wrong OTP does not activate account
+        AuthService.VerifyResult badOtp = authService.verifyOtp(
+                new VerifyOtpRequest(email, "000000", "signup_verification"));
+        assertFalse(badOtp.success());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE normalized_email = ?", Integer.class, email));
+
+        // 5. Valid OTP activates account, moves hash to resident_credentials, clears pending hash
+        assertNotNull(lastOtp.get());
+        AuthService.VerifyResult okOtp = authService.verifyOtp(
+                new VerifyOtpRequest(email, lastOtp.get(), "signup_verification"));
+        assertTrue(okOtp.success());
+        assertEquals("resident", okOtp.session().portal());
+        assertNull(jdbc.queryForObject(
+                "SELECT password_hash FROM pending_resident_signups WHERE normalized_email = ?",
+                String.class, email));
+
+        // 6. Reused OTP fails
+        AuthService.VerifyResult reusedOtp = authService.verifyOtp(
+                new VerifyOtpRequest(email, lastOtp.get(), "signup_verification"));
+        assertFalse(reusedOtp.success());
+
+        // 7. Resident can now log in with signup password
+        AuthService.SessionResult pwdLogin = authService.residentLogin(
+                new ResidentLoginRequest(email, "SignupPass#2026"), "127.0.0.1");
+        assertEquals("resident", pwdLogin.portal());
+
+        // 8. Signup retry on already-registered email does NOT overwrite existing password
+        jdbc.update("DELETE FROM email_otp_limits WHERE normalized_email = ?", email);
+        authService.residentSignup(new ResidentSignupRequest(
+                "Attacker", email, null, societyId, null, flatId, "S-101", "DifferentPass#999"), "127.0.0.1");
+        AuthException wrongAfterRetry = assertThrows(AuthException.class, () ->
+                authService.residentLogin(new ResidentLoginRequest(email, "DifferentPass#999"), "127.0.0.1"));
+        assertEquals(HttpStatus.UNAUTHORIZED, wrongAfterRetry.status());
+        assertEquals("resident", authService.residentLogin(
+                new ResidentLoginRequest(email, "SignupPass#2026"), "127.0.0.1").portal());
     }
 }

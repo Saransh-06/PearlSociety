@@ -144,9 +144,18 @@ public class AuthService {
             throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_FLAT_BUILDING", "Flat does not belong to the selected building");
         }
 
+        String passwordHash = null;
+        if (request.password() != null && !request.password().isEmpty()) {
+            if (request.password().length() < 8 || request.password().length() > 255) {
+                throw new AuthException(HttpStatus.BAD_REQUEST, "WEAK_PASSWORD",
+                        "Password must be between 8 and 255 characters");
+            }
+            passwordHash = passwordEncoder.encode(request.password());
+        }
+
         enforceRequestLimit(email, "signup_verification");
 
-        // Do not reveal whether the email is already registered.
+        // Do not reveal whether the email is already registered, and never overwrite existing credentials.
         Map<String, Object> existingUser = findUser(email);
         if (existingUser != null) {
             return;
@@ -160,19 +169,19 @@ public class AuthService {
         int updated = jdbc.update("""
                 UPDATE pending_resident_signups
                 SET email = ?, full_name = ?, phone = ?, society_id = ?, building_id = ?, flat_id = ?,
-                    expires_at = ?, consumed_at = NULL, updated_at = ?
+                    password_hash = ?, expires_at = ?, consumed_at = NULL, updated_at = ?
                 WHERE normalized_email = ?
                 """,
                 request.email().trim(), fullName, phone, request.society_id(), flatBuildingId, resolvedFlatId,
-                timestamp(expires), timestamp(now), email);
+                passwordHash, timestamp(expires), timestamp(now), email);
         if (updated == 0) {
             jdbc.update("""
                     INSERT INTO pending_resident_signups
-                        (email, normalized_email, full_name, phone, society_id, building_id, flat_id, expires_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (email, normalized_email, full_name, phone, society_id, building_id, flat_id, password_hash, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     request.email().trim(), email, fullName, phone, request.society_id(), flatBuildingId,
-                    resolvedFlatId, timestamp(expires));
+                    resolvedFlatId, passwordHash, timestamp(expires));
         }
 
         issueRawOtp(null, email, "signup_verification", requestIp, now);
@@ -814,7 +823,7 @@ public class AuthService {
 
     private VerifyResult completePendingResidentSignup(String email, long otpId, LocalDateTime now) {
         List<Map<String, Object>> pendingRows = jdbc.queryForList("""
-                SELECT id, email, normalized_email, full_name, phone, society_id, flat_id, expires_at, consumed_at
+                SELECT id, email, normalized_email, full_name, phone, society_id, flat_id, password_hash, expires_at, consumed_at
                 FROM pending_resident_signups
                 WHERE normalized_email = ?
                 LIMIT 1
@@ -873,7 +882,15 @@ public class AuthService {
                 VALUES (?, ?, ?, TRUE)
                 """, societyId, flatId, membershipId);
 
-        jdbc.update("UPDATE pending_resident_signups SET consumed_at = ?, updated_at = ? WHERE id = ?",
+        String pendingPasswordHash = (String) pending.get("password_hash");
+        if (pendingPasswordHash != null && !pendingPasswordHash.isBlank()) {
+            jdbc.update("""
+                    INSERT INTO resident_credentials (user_id, password_hash, password_updated_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, userId, pendingPasswordHash, timestamp(now), timestamp(now), timestamp(now));
+        }
+
+        jdbc.update("UPDATE pending_resident_signups SET password_hash = NULL, consumed_at = ?, updated_at = ? WHERE id = ?",
                 timestamp(now), timestamp(now), pending.get("id"));
         jdbc.update("UPDATE email_otps SET user_id = ?, consumed_at = ? WHERE id = ?",
                 userId, timestamp(now), otpId);

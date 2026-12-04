@@ -21,10 +21,17 @@ public final class AuthDtos {
             @NotNull Long society_id,
             Long building_id,
             Long flat_id,
-            @Size(max = 40) String flat_unit_number) {
+            @Size(max = 40) String flat_unit_number,
+            @Size(min = 8, max = 255) String password) {
         public ResidentSignupRequest(String full_name, String email, String phone,
                                      Long society_id, Long building_id, Long flat_id) {
-            this(full_name, email, phone, society_id, building_id, flat_id, null);
+            this(full_name, email, phone, society_id, building_id, flat_id, null, null);
+        }
+
+        public ResidentSignupRequest(String full_name, String email, String phone,
+                                     Long society_id, Long building_id, Long flat_id,
+                                     String flat_unit_number) {
+            this(full_name, email, phone, society_id, building_id, flat_id, flat_unit_number, null);
         }
     }
 

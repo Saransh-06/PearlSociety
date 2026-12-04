@@ -66,6 +66,9 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
+  const [signupPassword, setSignupPassword] = useState('');
+  const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
+  const [signupConfirmVisible, setSignupConfirmVisible] = useState(false);
   const [lookTarget, setLookTarget] = useState<CharacterLookTarget>('idle');
   const [adminResetMode, setAdminResetMode] = useState<'none' | 'request' | 'confirm'>('none');
   const [resetOtp, setResetOtp] = useState('');
@@ -136,6 +139,9 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
     setPassword('');
     setPasswordVisible(false);
     setPasswordFocused(false);
+    setSignupPassword('');
+    setSignupConfirmPassword('');
+    setSignupConfirmVisible(false);
     setLookTarget('idle');
     setAdminResetMode('none');
     setResidentResetMode('none');
@@ -210,6 +216,16 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
           setLoading(false);
           return;
         }
+        if (signupPassword.length < 8 || signupPassword.length > 255) {
+          setError('Password must be between 8 and 255 characters.');
+          setLoading(false);
+          return;
+        }
+        if (signupPassword !== signupConfirmPassword) {
+          setError('Passwords do not match.');
+          setLoading(false);
+          return;
+        }
         const res = await residentSignup({
           full_name: fullName.trim(),
           email: email.trim(),
@@ -217,7 +233,10 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
           society_id: Number(selectedSocietyId),
           building_id: selectedBuildingId === '' ? undefined : Number(selectedBuildingId),
           flat_unit_number: flatUnitNumber.trim(),
+          password: signupPassword,
         });
+        setSignupPassword('');
+        setSignupConfirmPassword('');
         setInfo(res.message);
         setCooldown(res.resend_cooldown_seconds || 60);
         setStep('otp');
@@ -729,6 +748,83 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                       />
                       <p className="mt-1 text-[11px] text-slate-500">
                         Enter your exact flat number registered with the society.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label htmlFor="res-signup-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                        Create Password (min 8 characters)
+                      </label>
+                      <div className="relative">
+                        <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+                        <input
+                          id="res-signup-password"
+                          type={passwordVisible ? 'text' : 'password'}
+                          required
+                          minLength={8}
+                          maxLength={255}
+                          autoComplete="new-password"
+                          value={signupPassword}
+                          onFocus={() => {
+                            setPasswordFocused(true);
+                            setLookTarget('password');
+                          }}
+                          onBlur={() => {
+                            setPasswordFocused(false);
+                            setLookTarget('idle');
+                          }}
+                          onChange={(e) => setSignupPassword(e.target.value)}
+                          placeholder="At least 8 characters"
+                          className="w-full rounded-xl border border-slate-300 pl-9 pr-10 py-2 text-sm focus:border-emerald-700 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPasswordVisible((v) => !v)}
+                          aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-2 rounded-md p-1 text-slate-400 hover:text-slate-700"
+                        >
+                          {passwordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="res-signup-confirm-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                        Confirm Password
+                      </label>
+                      <div className="relative">
+                        <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+                        <input
+                          id="res-signup-confirm-password"
+                          type={signupConfirmVisible ? 'text' : 'password'}
+                          required
+                          minLength={8}
+                          maxLength={255}
+                          autoComplete="new-password"
+                          value={signupConfirmPassword}
+                          onFocus={() => {
+                            setPasswordFocused(true);
+                            setLookTarget('password');
+                          }}
+                          onBlur={() => {
+                            setPasswordFocused(false);
+                            setLookTarget('idle');
+                          }}
+                          onChange={(e) => setSignupConfirmPassword(e.target.value)}
+                          placeholder="Re-enter your password"
+                          className="w-full rounded-xl border border-slate-300 pl-9 pr-10 py-2 text-sm focus:border-emerald-700 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setSignupConfirmVisible((v) => !v)}
+                          aria-label={signupConfirmVisible ? 'Hide confirm password' : 'Show confirm password'}
+                          className="absolute right-2.5 top-2 rounded-md p-1 text-slate-400 hover:text-slate-700"
+                        >
+                          {signupConfirmVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Use 8+ characters. Email OTP verification is still required to activate your account.
                       </p>
                     </div>
                   </>
