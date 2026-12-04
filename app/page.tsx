@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Building2,
   CreditCard,
@@ -16,6 +16,8 @@ import {
   UploadCloud,
   Check,
   ShieldAlert,
+  KeyRound,
+  X,
 } from 'lucide-react';
 
 import { Navbar } from '@/components/layout/Navbar';
@@ -84,6 +86,7 @@ import {
   sendReminder,
   setAccessToken,
   setOnSessionExpired,
+  setOrChangeResidentPassword,
   tryRefreshAccessToken,
   updateBankTransaction,
 } from '@/lib/api-client';
@@ -135,6 +138,13 @@ export default function PearlSocietyHome() {
   const [bankFile, setBankFile] = useState<File | null>(null);
   const [importingBank, setImportingBank] = useState(false);
   const [bankImportFeedback, setBankImportFeedback] = useState<string | null>(null);
+  const bankFeedbackRef = useRef<HTMLDivElement>(null);
+
+  // Resident optional password setup/change state
+  const [resCurPwd, setResCurPwd] = useState('');
+  const [resNewPwd, setResNewPwd] = useState('');
+  const [resPwdFeedback, setResPwdFeedback] = useState<string | null>(null);
+  const [savingResPwd, setSavingResPwd] = useState(false);
   const [billingPeriod, setBillingPeriod] = useState(() => new Date().toISOString().slice(0, 7));
   const [dueDate, setDueDate] = useState(() => new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
   const [invoiceFeedback, setInvoiceFeedback] = useState<string | null>(null);
@@ -311,6 +321,26 @@ export default function PearlSocietyHome() {
       setLoadingData(false);
     }
   }, [activeMembership, statusFilter]);
+
+  useEffect(() => {
+    if (!bankImportFeedback) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (bankFeedbackRef.current && !bankFeedbackRef.current.contains(e.target as Node)) {
+        setBankImportFeedback(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setBankImportFeedback(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [bankImportFeedback]);
 
   useEffect(() => {
     if (activeMembership) {
@@ -873,6 +903,82 @@ export default function PearlSocietyHome() {
                     </div>
                   )}
                 </div>
+
+                {/* Optional Resident Password Setup / Change */}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setResPwdFeedback(null);
+                    if (resNewPwd.length < 8) {
+                      setResPwdFeedback('Error: Password must be at least 8 characters.');
+                      return;
+                    }
+                    setSavingResPwd(true);
+                    try {
+                      const res = await setOrChangeResidentPassword({
+                        current_password: user?.has_password ? resCurPwd : undefined,
+                        new_password: resNewPwd,
+                      });
+                      setResCurPwd('');
+                      setResNewPwd('');
+                      setUser((prev) => (prev ? { ...prev, has_password: true } : prev));
+                      setResPwdFeedback(res.message);
+                    } catch (err) {
+                      setResPwdFeedback(`Error: ${err instanceof ApiError ? err.message : 'Unable to save password'}`);
+                    } finally {
+                      setSavingResPwd(false);
+                    }
+                  }}
+                  className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <KeyRound className="h-4 w-4 text-emerald-700" />
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {user?.has_password ? 'Change Password' : 'Set Resident Password (Optional)'}
+                      </h3>
+                    </div>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                      {user?.has_password ? 'Password Enabled' : 'OTP Only'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Sign in faster with a password while keeping Email OTP available anytime as backup or recovery.
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {user?.has_password && (
+                      <input
+                        type="password"
+                        required
+                        value={resCurPwd}
+                        onChange={(e) => setResCurPwd(e.target.value)}
+                        placeholder="Current password"
+                        className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    )}
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={resNewPwd}
+                      onChange={(e) => setResNewPwd(e.target.value)}
+                      placeholder="New password (min 8 chars)"
+                      className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  {resPwdFeedback && (
+                    <p className={`text-xs font-semibold ${resPwdFeedback.startsWith('Error:') ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {resPwdFeedback}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingResPwd}
+                    className="rounded-xl bg-[#2f5b4d] px-4 py-2 text-xs font-bold text-white hover:bg-[#1d3a33] disabled:opacity-50"
+                  >
+                    {savingResPwd ? 'Saving...' : user?.has_password ? 'Update Password' : 'Enable Password Login'}
+                  </button>
+                </form>
               </>
             )}
 
@@ -1168,7 +1274,21 @@ export default function PearlSocietyHome() {
                     className="block w-full text-xs text-slate-600"
                   />
                   {bankImportFeedback && (
-                    <p className="text-xs font-semibold text-indigo-700">{bankImportFeedback}</p>
+                    <div
+                      ref={bankFeedbackRef}
+                      role="status"
+                      className="flex items-start justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-semibold text-indigo-800"
+                    >
+                      <span>{bankImportFeedback}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBankImportFeedback(null)}
+                        aria-label="Dismiss import notification"
+                        className="shrink-0 rounded-md p-0.5 text-indigo-600 hover:bg-indigo-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   )}
                   <button
                     type="submit"

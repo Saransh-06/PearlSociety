@@ -292,6 +292,13 @@ public class TestWorkflowFixtureService {
                 new BigDecimal("1200.00"), UTR_DUPLICATE_CONSUMED, LocalDate.of(2026, 11, 25),
                 "duplicate", "UTR " + UTR_DUPLICATE_CONSUMED + " has already been credited in the society ledger");
 
+        // Unread admin notification for UI notification popover verification
+        jdbc.update("""
+                INSERT INTO notifications (society_id, user_id, channel, notification_type, title, body, reference_id, reference_type)
+                VALUES (?, ?, 'in_app', 'bank_import_staged', 'Bank import staged for review',
+                        'Fixture receipt batch requires admin review and confirmation.', ?, 'bank_statement_import')
+                """, societyId, adminUserId, stagedImportId);
+
         return new FixtureSummary(
                 societyId, adminUserId, residentUserId, flatId, invoiceId,
                 stagedImportId, circularImportId, consumedImportId, matchableSubId, false);

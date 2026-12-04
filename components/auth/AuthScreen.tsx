@@ -13,8 +13,12 @@ import {
   Building2,
   Eye,
   EyeOff,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { PearlLoginCharacter, CharacterLookTarget } from './PearlLoginCharacter';
+import { PearlMark3D } from '@/components/brand/PearlMark3D';
+import { ThemeMode, applyTheme, resolveInitialTheme } from '@/lib/theme';
 import {
   ApiError,
   AuthSessionResponse,
@@ -26,6 +30,9 @@ import {
   listPublicBuildings,
   listPublicSocieties,
   requestOtp,
+  residentForgotPassword,
+  residentLogin,
+  residentResetPassword,
   residentSignup,
   verifyOtp,
 } from '@/lib/api-client';
@@ -38,6 +45,9 @@ interface AuthScreenProps {
 export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScreenProps) {
   const [roleChoice, setRoleChoice] = useState<'resident' | 'admin'>('resident');
   const [residentMode, setResidentMode] = useState<'login' | 'signup'>('login');
+  const [residentLoginMethod, setResidentLoginMethod] = useState<'otp' | 'password'>('otp');
+  const [residentResetMode, setResidentResetMode] = useState<'none' | 'request' | 'confirm'>('none');
+  const [theme, setTheme] = useState<ThemeMode>('light');
   const [step, setStep] = useState<'form' | 'otp'>('form');
 
   const [email, setEmail] = useState('');
@@ -66,6 +76,10 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    setTheme(resolveInitialTheme());
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -124,6 +138,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
     setPasswordFocused(false);
     setLookTarget('idle');
     setAdminResetMode('none');
+    setResidentResetMode('none');
     setResetOtp('');
     setResetNewPassword('');
     setResetConfirmPassword('');
@@ -206,6 +221,43 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
         setInfo(res.message);
         setCooldown(res.resend_cooldown_seconds || 60);
         setStep('otp');
+      } else if (residentLoginMethod === 'password') {
+        if (residentResetMode === 'request') {
+          const res = await residentForgotPassword({ email: email.trim() });
+          setInfo(res.message);
+          setCooldown(res.resend_cooldown_seconds || 60);
+          setResidentResetMode('confirm');
+          setLoading(false);
+          return;
+        }
+        if (residentResetMode === 'confirm') {
+          if (resetNewPassword.length < 8) {
+            setError('New password must be at least 8 characters.');
+            setLoading(false);
+            return;
+          }
+          if (resetNewPassword !== resetConfirmPassword) {
+            setError('Passwords do not match.');
+            setLoading(false);
+            return;
+          }
+          const res = await residentResetPassword({
+            email: email.trim(),
+            otp: resetOtp.trim(),
+            new_password: resetNewPassword,
+          });
+          setResetOtp('');
+          setResetNewPassword('');
+          setResetConfirmPassword('');
+          setPassword('');
+          setResidentResetMode('none');
+          setInfo(res.message);
+          setLoading(false);
+          return;
+        }
+        const session = await residentLogin({ email: email.trim(), password });
+        setPassword('');
+        onAuthenticated(session, selectedSocietyId ? Number(selectedSocietyId) : undefined);
       } else {
         const res = await requestOtp({ email: email.trim(), purpose: 'login' });
         setInfo(res.message);
@@ -259,9 +311,22 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
         {/* Welcome Hero matching PearlLoadingScreen */}
         <section className="auth-hero relative flex flex-col justify-center gap-5 lg:gap-6">
           <div className="auth-brand">
-            <img src="/assets/pearl-society-icon.svg" alt="" aria-hidden="true" className="auth-brand-icon pearl-logo-drop" />
+            <PearlMark3D className="auth-brand-icon pearl-logo-drop h-9 w-9" />
             <span className="auth-wordmark" aria-label="Pearl Society">PEARL <b>SOCIETY</b></span>
             <span className="auth-brand-pill">Secure and organised</span>
+            <button
+              type="button"
+              onClick={() => {
+                const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+                setTheme(next);
+                applyTheme(next, true);
+              }}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-pressed={theme === 'dark'}
+              className="ml-auto rounded-xl border border-white/20 bg-white/10 p-2 text-[#f3eee2] hover:bg-white/20 transition"
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
+            </button>
           </div>
 
           <div className="auth-copy relative z-10 max-w-xl space-y-3">
@@ -336,25 +401,60 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
             </div>
 
             {roleChoice === 'resident' && step === 'form' && (
-              <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => resetFlow('resident', 'login')}
-                  className={`rounded-lg py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
-                    residentMode === 'login' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Sign In (Email OTP)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => resetFlow('resident', 'signup')}
-                  className={`rounded-lg py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
-                    residentMode === 'signup' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Resident Sign Up
-                </button>
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => resetFlow('resident', 'login')}
+                    className={`rounded-lg py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                      residentMode === 'login' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resetFlow('resident', 'signup')}
+                    className={`rounded-lg py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                      residentMode === 'signup' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Resident Sign Up
+                  </button>
+                </div>
+                {residentMode === 'login' && (
+                  <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50/80 p-1 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResidentLoginMethod('otp');
+                        setResidentResetMode('none');
+                        setPassword('');
+                        setError(null);
+                        setInfo(null);
+                      }}
+                      className={`rounded-lg py-1 transition ${
+                        residentLoginMethod === 'otp' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Email OTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResidentLoginMethod('password');
+                        setResidentResetMode('none');
+                        setError(null);
+                        setInfo(null);
+                      }}
+                      className={`rounded-lg py-1 transition ${
+                        residentLoginMethod === 'password' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Password
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -634,6 +734,122 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                   </>
                 )}
 
+                {roleChoice === 'resident' && residentMode === 'login' && residentLoginMethod === 'password' && residentResetMode === 'none' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="res-password" className="block text-xs font-semibold text-slate-700">
+                        Password
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResidentResetMode('request');
+                          setError(null);
+                          setInfo(null);
+                        }}
+                        className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900"
+                      >
+                        Forgot / Reset Password?
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        id="res-password"
+                        type={passwordVisible ? 'text' : 'password'}
+                        required
+                        value={password}
+                        onFocus={() => {
+                          setPasswordFocused(true);
+                          setLookTarget('password');
+                        }}
+                        onBlur={() => {
+                          setPasswordFocused(false);
+                          setLookTarget('idle');
+                        }}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Enter your resident password"
+                        className="w-full rounded-xl border border-slate-300 pl-9 pr-10 py-2 text-sm focus:border-emerald-700 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setPasswordVisible((v) => !v)}
+                        aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-2 rounded-md p-1 text-slate-400 hover:text-slate-700"
+                      >
+                        {passwordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {roleChoice === 'resident' && residentMode === 'login' && residentLoginMethod === 'password' && residentResetMode === 'confirm' && (
+                  <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+                    <div>
+                      <label htmlFor="res-reset-otp" className="block text-xs font-semibold text-slate-700 mb-1">
+                        6-Digit Reset OTP
+                      </label>
+                      <input
+                        id="res-reset-otp"
+                        type="text"
+                        required
+                        inputMode="numeric"
+                        pattern="\d{6}"
+                        maxLength={6}
+                        value={resetOtp}
+                        onChange={(e) => setResetOtp(e.target.value)}
+                        placeholder="123456"
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono tracking-widest"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="res-reset-new-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                        New Password (min 8 chars)
+                      </label>
+                      <input
+                        id="res-reset-new-password"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={resetNewPassword}
+                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="res-reset-confirm-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                        Confirm New Password
+                      </label>
+                      <input
+                        id="res-reset-confirm-password"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={resetConfirmPassword}
+                        onChange={(e) => setResetConfirmPassword(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {roleChoice === 'resident' && residentMode === 'login' && residentLoginMethod === 'password' && residentResetMode !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResidentResetMode('none');
+                      setResetOtp('');
+                      setResetNewPassword('');
+                      setResetConfirmPassword('');
+                      setError(null);
+                      setInfo(null);
+                    }}
+                    className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  >
+                    ← Back to Resident Password Sign In
+                  </button>
+                )}
+
                 <button
                   type="submit"
                   disabled={loading || ((roleChoice === 'admin' || residentMode === 'signup') && !selectedSocietyId)}
@@ -653,6 +869,12 @@ export function AuthScreen({ onAuthenticated, sessionExpiredMessage }: AuthScree
                         : 'Verify Password & Send Admin OTP'
                       : residentMode === 'signup'
                       ? 'Submit & Send Verification OTP'
+                      : residentLoginMethod === 'password'
+                      ? residentResetMode === 'request'
+                        ? 'Send Password Reset Code'
+                        : residentResetMode === 'confirm'
+                        ? 'Reset Password'
+                        : 'Sign In with Password'
                       : 'Send Login OTP'}
                   </span>
                 </button>

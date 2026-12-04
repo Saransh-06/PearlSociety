@@ -3,14 +3,119 @@
 @tailwind utilities;
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --background: #f6f4ee;
+  --foreground: #14241f;
+  --ps-surface: #ffffff;
+  --ps-surface-muted: #f2efe7;
+  --ps-border: #e2ddd0;
+}
+
+html.dark {
+  color-scheme: dark;
+  --background: #0c1714;
+  --foreground: #f3eee2;
+  --ps-surface: #13231e;
+  --ps-surface-muted: #192d27;
+  --ps-border: #264139;
 }
 
 body {
   color: var(--foreground);
   background: var(--background);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* Accessible focus ring across light and dark modes */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #2f6b58;
+  outline-offset: 2px;
+}
+
+html.dark button:focus-visible,
+html.dark a:focus-visible,
+html.dark input:focus-visible,
+html.dark select:focus-visible,
+html.dark textarea:focus-visible {
+  outline-color: #6ee7b7;
+}
+
+/* 3D Brand Mark micro-interaction */
+.ps-mark-3d {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ps-mark-3d:hover {
+  transform: translateY(-1px) scale(1.03);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ps-mark-3d,
+  body {
+    transition: none !important;
+  }
+  .ps-mark-3d:hover {
+    transform: none !important;
+  }
+}
+
+/* Cohesive dark-mode surface & text adaptation for portal cards, tables, modals, and inputs */
+html.dark .bg-white {
+  background-color: #13231e !important;
+}
+html.dark .bg-white\/95 {
+  background-color: rgba(19, 35, 30, 0.94) !important;
+}
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/80 {
+  background-color: #0f1d19 !important;
+}
+html.dark .bg-slate-100 {
+  background-color: #1a2f28 !important;
+}
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-200:hover {
+  background-color: #213a32 !important;
+}
+html.dark .border-slate-200,
+html.dark .border-slate-200\/80,
+html.dark .border-slate-300 {
+  border-color: #27423a !important;
+}
+html.dark .border-slate-100,
+html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #1e352e !important;
+}
+html.dark .text-slate-900 {
+  color: #f3eee2 !important;
+}
+html.dark .text-slate-800 {
+  color: #e5dfd1 !important;
+}
+html.dark .text-slate-700 {
+  color: #cdd8d3 !important;
+}
+html.dark .text-slate-600 {
+  color: #a9bbb4 !important;
+}
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #88a097 !important;
+}
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #0e1c18 !important;
+  color: #f3eee2 !important;
+  border-color: #2b4a40 !important;
+}
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #708880 !important;
 }
 
 @keyframes pearlLogoDrop {

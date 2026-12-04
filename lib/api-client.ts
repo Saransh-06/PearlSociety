@@ -72,6 +72,7 @@ export interface CurrentUser {
   full_name: string;
   phone?: string;
   email_verified: boolean;
+  has_password?: boolean;
   memberships: MembershipInfo[];
 }
 
@@ -475,6 +476,40 @@ export function adminLogin(payload: { society_id: number; email: string; passwor
     expires_in_seconds: number;
     resend_cooldown_seconds: number;
   }>('/auth/admin/login', { method: 'POST', body: JSON.stringify(payload) }, { auth: false });
+}
+
+export function residentLogin(payload: { email: string; password: string }) {
+  return apiRequest<AuthSessionResponse>(
+    '/auth/resident/login',
+    { method: 'POST', body: JSON.stringify(payload) },
+    { auth: false }
+  );
+}
+
+export function setOrChangeResidentPassword(payload: {
+  current_password?: string;
+  new_password: string;
+}) {
+  return apiRequest<{ message: string }>('/auth/resident/password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function residentForgotPassword(payload: { email: string }) {
+  return apiRequest<{ message: string; expires_in_seconds: number; resend_cooldown_seconds: number }>(
+    '/auth/resident/forgot-password',
+    { method: 'POST', body: JSON.stringify(payload) },
+    { auth: false }
+  );
+}
+
+export function residentResetPassword(payload: { email: string; otp: string; new_password: string }) {
+  return apiRequest<{ message: string }>(
+    '/auth/resident/reset-password',
+    { method: 'POST', body: JSON.stringify(payload) },
+    { auth: false }
+  );
 }
 
 export function changeAdminPassword(payload: {

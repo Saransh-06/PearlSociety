@@ -41,6 +41,9 @@ public class SecurityConfig {
                                                 }))
                                 .authorizeHttpRequests(auth -> auth
                                                 .requestMatchers("/api/v1/auth/signup", "/api/v1/auth/resident/signup",
+                                                                "/api/v1/auth/resident/login",
+                                                                "/api/v1/auth/resident/forgot-password",
+                                                                "/api/v1/auth/resident/reset-password",
                                                                 "/api/v1/auth/otp/**", "/api/v1/auth/admin/login",
                                                                 "/api/v1/auth/admin/forgot-password",
                                                                 "/api/v1/auth/admin/reset-password",

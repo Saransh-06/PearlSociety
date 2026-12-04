@@ -4,6 +4,10 @@ import in.pearlsociety.auth.AuthDtos.AdminChangePasswordRequest;
 import in.pearlsociety.auth.AuthDtos.AdminForgotPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.AdminLoginRequest;
 import in.pearlsociety.auth.AuthDtos.AdminResetPasswordRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentForgotPasswordRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentLoginRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentResetPasswordRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentSetPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentSignupRequest;
 import in.pearlsociety.auth.AuthDtos.SignupRequest;
 import in.pearlsociety.auth.AuthDtos.VerifyOtpRequest;
@@ -439,6 +443,194 @@ public class AuthService {
                 """, request.society_id(), userId, credId, requestId, requestIp);
     }
 
+    /**
+     * Optional resident password login (Argon2id + per-account lockout).
+     * Never grants admin portal access and never bypasses admin 2FA.
+     */
+    @Transactional(noRollbackFor = AuthException.class)
+    public SessionResult residentLogin(ResidentLoginRequest request, String requestIp) {
+        String email = normalizeEmail(request.email());
+        LocalDateTime now = utcNow();
+
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT u.id AS user_id, u.email_verified, u.account_status,
+                       rc.id AS cred_id, rc.password_hash, rc.failed_attempts, rc.locked_until
+                FROM users u
+                JOIN resident_credentials rc ON rc.user_id = u.id
+                WHERE u.normalized_email = ?
+                LIMIT 1
+                FOR UPDATE
+                """, email);
+
+        if (rows.isEmpty()) {
+            throw new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password");
+        }
+
+        Map<String, Object> row = rows.getFirst();
+        long credId = ((Number) row.get("cred_id")).longValue();
+        long userId = ((Number) row.get("user_id")).longValue();
+        LocalDateTime lockedUntil = toLocalDateTime(row.get("locked_until"));
+        if (lockedUntil != null && lockedUntil.isAfter(now)) {
+            throw new AuthException(HttpStatus.LOCKED, "ACCOUNT_LOCKED",
+                    "Account is temporarily locked due to failed login attempts. Try again later.");
+        }
+
+        boolean eligible = "active".equals(row.get("account_status"))
+                && Boolean.TRUE.equals(row.get("email_verified"));
+        String storedHash = (String) row.get("password_hash");
+        boolean passwordOk = eligible && passwordEncoder.matches(request.password(), storedHash);
+
+        if (!passwordOk) {
+            int nextAttempts = ((Number) row.get("failed_attempts")).intValue() + 1;
+            LocalDateTime nextLock = nextAttempts >= ADMIN_MAX_FAILED_ATTEMPTS
+                    ? now.plusMinutes(ADMIN_LOCKOUT_MINUTES)
+                    : null;
+            jdbc.update("""
+                    UPDATE resident_credentials
+                    SET failed_attempts = ?, last_failed_at = ?, locked_until = ?, updated_at = ?
+                    WHERE id = ?
+                    """, nextAttempts, timestamp(now), nextLock != null ? timestamp(nextLock) : null, timestamp(now), credId);
+            if (nextLock != null) {
+                throw new AuthException(HttpStatus.LOCKED, "ACCOUNT_LOCKED",
+                        "Account is temporarily locked due to failed login attempts. Try again later.");
+            }
+            throw new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password");
+        }
+
+        jdbc.update("""
+                UPDATE resident_credentials
+                SET failed_attempts = 0, locked_until = NULL, updated_at = ?
+                WHERE id = ?
+                """, timestamp(now), credId);
+
+        return createSession(userId, "resident", false);
+    }
+
+    @Transactional
+    public void setOrChangeResidentPassword(long userId, ResidentSetPasswordRequest request, String requestId, String ip) {
+        Map<String, Object> user = findUserById(userId);
+        if (user == null || !"active".equals(user.get("account_status")) || !Boolean.TRUE.equals(user.get("email_verified"))) {
+            throw new AuthException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Active verified account required");
+        }
+
+        LocalDateTime now = utcNow();
+        List<Map<String, Object>> creds = jdbc.queryForList("""
+                SELECT id, password_hash FROM resident_credentials WHERE user_id = ? LIMIT 1 FOR UPDATE
+                """, userId);
+
+        String newHash = passwordEncoder.encode(request.new_password());
+        if (creds.isEmpty()) {
+            jdbc.update("""
+                    INSERT INTO resident_credentials (user_id, password_hash, password_updated_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, userId, newHash, timestamp(now), timestamp(now), timestamp(now));
+        } else {
+            String current = request.current_password();
+            String existingHash = (String) creds.getFirst().get("password_hash");
+            if (current == null || current.isBlank() || !passwordEncoder.matches(current, existingHash)) {
+                throw new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Current password is incorrect");
+            }
+            long credId = ((Number) creds.getFirst().get("id")).longValue();
+            jdbc.update("""
+                    UPDATE resident_credentials
+                    SET password_hash = ?, failed_attempts = 0, locked_until = NULL, password_updated_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """, newHash, timestamp(now), timestamp(now), credId);
+        }
+    }
+
+    @Transactional(noRollbackFor = AuthException.class)
+    public void requestResidentPasswordReset(ResidentForgotPasswordRequest request, String requestIp) {
+        if (mailer == null || !mailer.isConfigured()) {
+            throw new AuthException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_NOT_CONFIGURED",
+                    "Password reset is unavailable because email delivery is not configured.");
+        }
+        String email = normalizeEmail(request.email());
+        LocalDateTime now = utcNow();
+        Map<String, Object> user = findUser(email);
+        if (user == null || !"active".equals(user.get("account_status")) || !Boolean.TRUE.equals(user.get("email_verified"))) {
+            return;
+        }
+        long userId = ((Number) user.get("id")).longValue();
+        enforceRequestLimit(email, "password_reset");
+        issueRawOtp(userId, email, "password_reset", requestIp, now);
+    }
+
+    @Transactional(noRollbackFor = AuthException.class)
+    public void resetResidentPassword(ResidentResetPasswordRequest request, String requestId, String requestIp) {
+        if (mailer == null || !mailer.isConfigured()) {
+            throw new AuthException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_NOT_CONFIGURED",
+                    "Password reset is unavailable because email delivery is not configured.");
+        }
+        String email = normalizeEmail(request.email());
+        LocalDateTime now = utcNow();
+
+        List<Map<String, Object>> otpRows = jdbc.queryForList("""
+                SELECT id, user_id, otp_hash, attempts, max_attempts, expires_at
+                FROM email_otps
+                WHERE normalized_email = ? AND purpose = 'password_reset'
+                  AND consumed_at IS NULL AND invalidated_at IS NULL
+                ORDER BY id DESC LIMIT 1 FOR UPDATE
+                """, email);
+        if (otpRows.isEmpty()) {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+        Map<String, Object> otp = otpRows.getFirst();
+        long otpId = ((Number) otp.get("id")).longValue();
+        int attempts = ((Number) otp.get("attempts")).intValue();
+        int maxAttempts = ((Number) otp.get("max_attempts")).intValue();
+        LocalDateTime expires = toLocalDateTime(otp.get("expires_at"));
+
+        if (expires == null || !expires.isAfter(now)) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+        if (attempts >= maxAttempts) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.TOO_MANY_REQUESTS, "OTP_MAX_ATTEMPTS", "Too many incorrect attempts");
+        }
+
+        byte[] expected = HexFormat.of().parseHex((String) otp.get("otp_hash"));
+        byte[] supplied = HexFormat.of().parseHex(hmacOtp(request.otp()));
+        if (!MessageDigest.isEqual(expected, supplied)) {
+            int next = attempts + 1;
+            jdbc.update("UPDATE email_otps SET attempts = ?, invalidated_at = ? WHERE id = ?",
+                    next, next >= maxAttempts ? timestamp(now) : null, otpId);
+            if (next >= maxAttempts) {
+                throw new AuthException(HttpStatus.TOO_MANY_REQUESTS, "OTP_MAX_ATTEMPTS", "Too many incorrect attempts");
+            }
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+
+        Map<String, Object> user = findUser(email);
+        if (user == null || !"active".equals(user.get("account_status")) || !Boolean.TRUE.equals(user.get("email_verified"))) {
+            jdbc.update("UPDATE email_otps SET invalidated_at = ? WHERE id = ?", timestamp(now), otpId);
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_RESET_CODE", "Reset code is invalid or expired");
+        }
+        long userId = ((Number) user.get("id")).longValue();
+        String newHash = passwordEncoder.encode(request.new_password());
+
+        List<Map<String, Object>> creds = jdbc.queryForList(
+                "SELECT id FROM resident_credentials WHERE user_id = ? LIMIT 1 FOR UPDATE", userId);
+        if (creds.isEmpty()) {
+            jdbc.update("""
+                    INSERT INTO resident_credentials (user_id, password_hash, password_updated_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, userId, newHash, timestamp(now), timestamp(now), timestamp(now));
+        } else {
+            long credId = ((Number) creds.getFirst().get("id")).longValue();
+            jdbc.update("""
+                    UPDATE resident_credentials
+                    SET password_hash = ?, failed_attempts = 0, locked_until = NULL, password_updated_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """, newHash, timestamp(now), timestamp(now), credId);
+        }
+
+        jdbc.update("UPDATE email_otps SET consumed_at = ? WHERE id = ?", timestamp(now), otpId);
+        jdbc.update("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                timestamp(now), userId);
+    }
+
     private void issueOtp(String email, String purpose, String requestIp) {
         // Apply throttling before account lookup so response timing/status does not reveal registration state.
         enforceRequestLimit(email, purpose);
@@ -781,6 +973,8 @@ public class AuthService {
             item.put("flats", flatsByMembership.getOrDefault(mId, List.of()));
             enrichedMemberships.add(item);
         }
+        Integer hasPwdCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM resident_credentials WHERE user_id = ?", Integer.class, userId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", user.get("id"));
         result.put("email", user.get("email"));
@@ -789,6 +983,7 @@ public class AuthService {
             result.put("phone", user.get("phone"));
         }
         result.put("email_verified", user.get("email_verified"));
+        result.put("has_password", hasPwdCount != null && hasPwdCount > 0);
         result.put("memberships", enrichedMemberships);
         return result;
     }

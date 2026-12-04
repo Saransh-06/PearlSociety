@@ -5,6 +5,10 @@ import in.pearlsociety.auth.AuthDtos.AdminForgotPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.AdminLoginRequest;
 import in.pearlsociety.auth.AuthDtos.AdminResetPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.OtpRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentForgotPasswordRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentLoginRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentResetPasswordRequest;
+import in.pearlsociety.auth.AuthDtos.ResidentSetPasswordRequest;
 import in.pearlsociety.auth.AuthDtos.ResidentSignupRequest;
 import in.pearlsociety.auth.AuthDtos.SignupRequest;
 import in.pearlsociety.auth.AuthDtos.VerifyOtpRequest;
@@ -88,6 +92,50 @@ public class AuthController {
     public ApiResponse<?> adminResetPassword(@Valid @RequestBody AdminResetPasswordRequest body,
                                              HttpServletRequest request) {
         authService.resetAdminPassword(body, requestId(request), request.getRemoteAddr());
+        return ApiResponse.ok(Map.of(
+                "message", "Password has been reset. Please sign in with your new password."), requestId(request));
+    }
+
+    @PostMapping("/resident/login")
+    public ResponseEntity<ApiResponse<?>> residentLogin(@Valid @RequestBody ResidentLoginRequest body,
+                                                        HttpServletRequest request) {
+        AuthService.SessionResult session = authService.residentLogin(body, request.getRemoteAddr());
+        ResponseCookie cookie = refreshCookie(session.refreshCookie());
+        Map<String, Object> profile = authService.getCurrentUser(session.userId());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("access_token", session.accessToken());
+        payload.put("token_type", "Bearer");
+        payload.put("expires_in", 900);
+        payload.put("portal", session.portal());
+        payload.put("must_change_password", session.mustChangePassword());
+        payload.put("user", profile);
+        return ResponseEntity.ok().header("Set-Cookie", cookie.toString())
+                .body(ApiResponse.ok(payload, requestId(request)));
+    }
+
+    @PostMapping("/resident/password")
+    public ApiResponse<?> setOrChangeResidentPassword(Authentication auth,
+                                                      @Valid @RequestBody ResidentSetPasswordRequest body,
+                                                      HttpServletRequest request) {
+        long userId = ((Number) auth.getPrincipal()).longValue();
+        authService.setOrChangeResidentPassword(userId, body, requestId(request), request.getRemoteAddr());
+        return ApiResponse.ok(Map.of("message", "Resident password saved successfully"), requestId(request));
+    }
+
+    @PostMapping("/resident/forgot-password")
+    public ResponseEntity<ApiResponse<?>> residentForgotPassword(@Valid @RequestBody ResidentForgotPasswordRequest body,
+                                                                 HttpServletRequest request) {
+        authService.requestResidentPasswordReset(body, request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.ok(Map.of(
+                "message", "If an eligible account exists, a password reset code has been sent.",
+                "expires_in_seconds", 300,
+                "resend_cooldown_seconds", 60), requestId(request)));
+    }
+
+    @PostMapping("/resident/reset-password")
+    public ApiResponse<?> residentResetPassword(@Valid @RequestBody ResidentResetPasswordRequest body,
+                                                HttpServletRequest request) {
+        authService.resetResidentPassword(body, requestId(request), request.getRemoteAddr());
         return ApiResponse.ok(Map.of(
                 "message", "Password has been reset. Please sign in with your new password."), requestId(request));
     }
