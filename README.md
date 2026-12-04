@@ -238,7 +238,7 @@ erDiagram
 ├── backend/
 │   ├── pom.xml                                 # Java 21 + Spring Boot 3.3.6 + Flyway + PDFBox + GCS
 │   ├── src/main/java/in/pearlsociety/          # REST controllers, auth/OTP, invoices, bank import, reconciliation, ledger
-│   ├── src/main/resources/db/migration/        # Flyway V000-V009 MySQL migrations
+│   ├── src/main/resources/db/migration/        # Flyway V000-V016 MySQL/TiDB migrations
 │   └── src/test/java/in/pearlsociety/          # JUnit 5, @WebMvcTest, and MySQL E2E tests
 ├── public/
 │   └── assets/
@@ -332,6 +332,7 @@ npm run build
 - ✅ **19 / 19 Tests Passing**: Verified with Vitest.
 - ✅ **Dual-Mode Dashboard**: Seamless switching between Resident Portal (Flat A-402) and Treasurer Administration View.
 - ✅ **Dual-Database Architecture**: Supports live Supabase cloud connection as well as an offline in-memory store for uninterrupted hackathon demonstrations.
+- ✅ **Production Java Backend & Portal Enhancements**: Spring Boot 3.3.6 (`V000`–`V016`), TiDB Cloud + Cloudflare R2 + Brevo OTP, `gemini-3.5-flash-lite` statement/receipt extraction, dark mode, and optional resident password login with mandatory OTP verification.
 
 ### Future Scope
 - **WhatsApp Bot Integration**: Webhook service allowing residents to upload screenshots directly in WhatsApp and receive an automated verified PDF receipt in reply.
