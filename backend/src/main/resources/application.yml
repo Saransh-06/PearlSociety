@@ -119,6 +119,9 @@ pearl:
     gemini-timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:25}
     gemini-max-retries: ${GEMINI_MAX_RETRIES:2}
     gemini-rate-limit-per-minute: ${GEMINI_RATE_LIMIT_PER_MINUTE:30}
+  fixture:
+    enabled: ${PEARL_FIXTURE_ENABLED:false}
+    admin-password: ${PEARL_FIXTURE_ADMIN_PASSWORD:}
   platform:
     operator-token: ${PLATFORM_OPERATOR_TOKEN:}
     invitation-pepper: ${INVITATION_TOKEN_PEPPER:}

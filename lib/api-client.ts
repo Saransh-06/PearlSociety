@@ -254,6 +254,8 @@ export interface AdminFlatSummary {
 export interface BankImportRecord {
   id: number;
   source_type: 'csv' | 'xlsx' | 'pdf' | 'png' | 'jpg' | 'webp';
+  document_type?: 'bank_statement' | 'transaction_receipt' | 'mixed' | 'unreadable' | string;
+  circular_proof_warning?: boolean;
   original_filename: string;
   total_rows_parsed: number;
   transactions_imported: number;
@@ -271,13 +273,19 @@ export interface BankTransactionRecord {
   id: number;
   import_id: number;
   import_filename?: string | null;
-  normalized_utr: string;
-  raw_utr: string;
-  amount: number;
+  normalized_utr: string | null;
+  raw_utr: string | null;
+  amount: number | null;
   currency?: string;
-  transaction_date: string;
+  transaction_date: string | null;
   payer_name?: string;
   raw_narration?: string;
+  record_type?: 'statement_row' | 'transaction_receipt' | string;
+  direction?: 'credit' | 'debit' | 'unknown' | string;
+  payment_app?: string | null;
+  extraction_status?: string;
+  missing_fields_json?: string[] | string | null;
+  circular_proof_match?: boolean;
   is_consumed: boolean;
   is_confirmed?: boolean;
   consumed_by_ledger_id?: number | null;
@@ -699,6 +707,8 @@ export function importBankStatement(societyId: number, file: File) {
   return apiRequest<{
     import_id: number;
     source_type: string;
+    document_type?: string;
+    circular_proof_warning?: boolean;
     original_filename: string;
     total_rows_parsed: number;
     transactions_imported: number;
@@ -708,6 +718,11 @@ export function importBankStatement(societyId: number, file: File) {
     newly_matched_submissions: number;
     awaiting_confirmation?: boolean;
     ai_unavailable?: boolean;
+    gemini_called?: boolean;
+    gemini_status?: string;
+    gemini_error_category?: string | null;
+    gemini_model?: string | null;
+    gemini_extracted_rows?: number;
     import_status: string;
     warnings: string[];
   }>(`/admin/societies/${societyId}/bank-statements/import`, {
@@ -716,7 +731,11 @@ export function importBankStatement(societyId: number, file: File) {
   });
 }
 
-export function confirmBankImport(societyId: number, importId: number) {
+export function confirmBankImport(
+  societyId: number,
+  importId: number,
+  opts?: { acknowledge_receipt_credit?: boolean; acknowledge_circular_proof?: boolean }
+) {
   return apiRequest<{
     import_id: number;
     confirmed: boolean;
@@ -724,6 +743,7 @@ export function confirmBankImport(societyId: number, importId: number) {
     warnings: string[];
   }>(`/admin/societies/${societyId}/bank-statements/${importId}/confirm`, {
     method: 'POST',
+    body: JSON.stringify(opts ?? {}),
   });
 }
 

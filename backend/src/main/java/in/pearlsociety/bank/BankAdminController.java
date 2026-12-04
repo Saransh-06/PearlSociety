@@ -61,15 +61,23 @@ public class BankAdminController {
                 request.getHeader("X-Request-Id"));
     }
 
+    public record ConfirmImportRequest(
+            Boolean acknowledge_receipt_credit,
+            Boolean acknowledge_circular_proof) {}
+
     @PostMapping("/bank-statements/{importId}/confirm")
     public ApiResponse<?> confirmImport(
             Authentication auth,
             @PathVariable long societyId,
             @PathVariable long importId,
+            @RequestBody(required = false) ConfirmImportRequest body,
             HttpServletRequest request) {
         long actorId = ((Number) auth.getPrincipal()).longValue();
+        boolean ackReceipt = body != null && Boolean.TRUE.equals(body.acknowledge_receipt_credit());
+        boolean ackCircular = body != null && Boolean.TRUE.equals(body.acknowledge_circular_proof());
         return ApiResponse.ok(bankImportService.confirmImport(
-                actorId, societyId, importId, request.getHeader("X-Request-Id"), request.getRemoteAddr()),
+                actorId, societyId, importId, ackReceipt, ackCircular,
+                request.getHeader("X-Request-Id"), request.getRemoteAddr()),
                 request.getHeader("X-Request-Id"));
     }
 

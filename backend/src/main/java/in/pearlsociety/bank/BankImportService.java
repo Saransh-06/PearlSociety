@@ -108,7 +108,22 @@ public class BankImportService {
             // Parse outside any DB transaction so optional Gemini assistive PDF calls never hold DB locks.
             ParsedStatement parsed = parser.parse(bytes, sourceType);
             List<String> allWarnings = new ArrayList<>(parsed.warnings());
+
+            // Detect circular evidence: exact same file uploaded previously as resident payment proof in this society.
+            List<Map<String, Object>> matchingProofs = jdbc.queryForList("""
+                    SELECT id FROM payment_submissions
+                    WHERE society_id = ? AND proof_content_hash = ? AND status <> 'failed'
+                    LIMIT 1
+                    """, societyId, contentHash);
+            boolean circularProofWarning = !matchingProofs.isEmpty();
+            if (circularProofWarning) {
+                long proofId = ((Number) matchingProofs.getFirst().get("id")).longValue();
+                allWarnings.add("Circular evidence warning: This exact file matches resident payment proof #" + proofId
+                        + ". Independently verify against your bank account or statement before confirming.");
+            }
+
             String initialWarningsJson = objectMapper.writeValueAsString(allWarnings);
+            String documentType = parsed.documentType() != null ? parsed.documentType() : "bank_statement";
 
             record ImportPersistResult(long importId, int imported, int duplicates) {}
 
@@ -118,20 +133,23 @@ public class BankImportService {
                     jdbc.update(conn -> {
                         PreparedStatement ps = conn.prepareStatement("""
                                 INSERT INTO bank_statement_imports
-                                    (society_id, uploaded_by, source_type, parser_mode, original_filename, storage_key, content_hash,
+                                    (society_id, uploaded_by, source_type, document_type, circular_proof_warning,
+                                     parser_mode, original_filename, storage_key, content_hash,
                                      total_rows_parsed, parse_warnings, gemini_model, import_status)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), ?, 'processing')
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), ?, 'processing')
                                 """, new String[]{"id"});
                         ps.setLong(1, societyId);
                         ps.setLong(2, actorId);
                         ps.setString(3, sourceType);
-                        ps.setString(4, parsed.parserMode());
-                        ps.setString(5, originalName);
-                        ps.setString(6, storageKey);
-                        ps.setString(7, contentHash);
-                        ps.setInt(8, parsed.totalRowsParsed());
-                        ps.setString(9, initialWarningsJson);
-                        ps.setString(10, parsed.geminiModel());
+                        ps.setString(4, documentType);
+                        ps.setBoolean(5, circularProofWarning);
+                        ps.setString(6, parsed.parserMode());
+                        ps.setString(7, originalName);
+                        ps.setString(8, storageKey);
+                        ps.setString(9, contentHash);
+                        ps.setInt(10, parsed.totalRowsParsed());
+                        ps.setString(11, initialWarningsJson);
+                        ps.setString(12, parsed.geminiModel());
                         return ps;
                     }, keyHolder);
                 } catch (DuplicateKeyException dup) {
@@ -149,29 +167,39 @@ public class BankImportService {
                     jdbc.update("""
                             INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, request_id, ip_address)
                             VALUES (?, ?, 'bank_statement.imported_with_warnings', 'bank_statement_import', ?,
-                                    JSON_OBJECT('source_type', ?, 'unreadable_pdf', TRUE, 'ai_unavailable', ?), ?, ?)
-                            """, societyId, actorId, importId, sourceType, parsed.aiUnavailable(), requestId, ip);
+                                    JSON_OBJECT('source_type', ?, 'document_type', ?, 'unreadable_pdf', TRUE, 'ai_unavailable', ?), ?, ?)
+                            """, societyId, actorId, importId, sourceType, documentType, parsed.aiUnavailable(), requestId, ip);
                     return new ImportPersistResult(importId, 0, 0);
                 }
 
                 int imported = 0;
                 int duplicates = 0;
                 for (ParsedBankRow row : parsed.rows()) {
-                    Integer existsUtr = jdbc.queryForObject(
-                            "SELECT COUNT(*) FROM bank_transactions WHERE society_id = ? AND normalized_utr = ?",
-                            Integer.class, societyId, row.normalizedUtr());
-                    if (existsUtr != null && existsUtr > 0) {
-                        duplicates++;
-                        continue;
+                    if (row.normalizedUtr() != null) {
+                        Integer existsUtr = jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM bank_transactions WHERE society_id = ? AND normalized_utr = ?",
+                                Integer.class, societyId, row.normalizedUtr());
+                        if (existsUtr != null && existsUtr > 0) {
+                            duplicates++;
+                            continue;
+                        }
                     }
+                    String missingJson;
+                    try {
+                        missingJson = objectMapper.writeValueAsString(row.missingFields() != null ? row.missingFields() : List.of());
+                    } catch (Exception ex) {
+                        missingJson = "[]";
+                    }
+                    final String finalMissingJson = missingJson;
                     try {
                         jdbc.update(conn -> {
                             PreparedStatement ps = conn.prepareStatement("""
                                     INSERT INTO bank_transactions
                                         (society_id, import_id, source_line_number, source_page_number, parse_source, gemini_model,
                                          extraction_confidence, normalized_utr, raw_utr, amount, currency, transaction_date,
-                                         payer_name, raw_narration, raw_row_text, is_consumed, is_confirmed)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, FALSE)
+                                         payer_name, raw_narration, raw_row_text, record_type, direction, payment_app,
+                                         extraction_status, missing_fields_json, circular_proof_match, is_consumed, is_confirmed)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), ?, FALSE, FALSE)
                                     """);
                             ps.setLong(1, societyId);
                             ps.setLong(2, importId);
@@ -183,17 +211,28 @@ public class BankImportService {
                             else ps.setNull(6, Types.VARCHAR);
                             if (row.extractionConfidence() != null) ps.setBigDecimal(7, row.extractionConfidence());
                             else ps.setNull(7, Types.DECIMAL);
-                            ps.setString(8, row.normalizedUtr());
-                            ps.setString(9, row.rawUtr());
-                            ps.setBigDecimal(10, row.amount());
+                            if (row.normalizedUtr() != null) ps.setString(8, row.normalizedUtr());
+                            else ps.setNull(8, Types.VARCHAR);
+                            if (row.rawUtr() != null) ps.setString(9, row.rawUtr());
+                            else ps.setNull(9, Types.VARCHAR);
+                            if (row.amount() != null) ps.setBigDecimal(10, row.amount());
+                            else ps.setNull(10, Types.DECIMAL);
                             ps.setString(11, row.currency() != null ? row.currency() : "INR");
-                            ps.setDate(12, Date.valueOf(row.transactionDate()));
+                            if (row.transactionDate() != null) ps.setDate(12, Date.valueOf(row.transactionDate()));
+                            else ps.setNull(12, Types.DATE);
                             if (row.payerName() != null) ps.setString(13, row.payerName());
                             else ps.setNull(13, Types.VARCHAR);
                             if (row.rawNarration() != null) ps.setString(14, row.rawNarration());
                             else ps.setNull(14, Types.VARCHAR);
                             if (row.rawRowText() != null) ps.setString(15, row.rawRowText());
                             else ps.setNull(15, Types.VARCHAR);
+                            ps.setString(16, row.recordType() != null ? row.recordType() : "statement_row");
+                            ps.setString(17, row.direction() != null ? row.direction() : "credit");
+                            if (row.paymentApp() != null) ps.setString(18, row.paymentApp());
+                            else ps.setNull(18, Types.VARCHAR);
+                            ps.setString(19, row.extractionStatus() != null ? row.extractionStatus() : "extracted");
+                            ps.setString(20, finalMissingJson);
+                            ps.setBoolean(21, circularProofWarning);
                             return ps;
                         });
                         imported++;
@@ -209,6 +248,8 @@ public class BankImportService {
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("import_id", persisted.importId());
                 result.put("source_type", sourceType);
+                result.put("document_type", documentType);
+                result.put("circular_proof_warning", circularProofWarning);
                 result.put("parser_mode", parsed.parserMode());
                 result.put("gemini_model", parsed.geminiModel());
                 result.put("original_filename", originalName);
@@ -221,6 +262,10 @@ public class BankImportService {
                 result.put("awaiting_confirmation", false);
                 result.put("unreadable_pdf", true);
                 result.put("ai_unavailable", parsed.aiUnavailable());
+                result.put("gemini_called", parsed.geminiCalled());
+                result.put("gemini_status", parsed.geminiStatus());
+                result.put("gemini_error_category", parsed.geminiErrorCategory());
+                result.put("gemini_extracted_rows", parsed.geminiExtractedRows());
                 result.put("manual_review_required", true);
                 result.put("import_status", "completed_with_warnings");
                 result.put("warnings", allWarnings);
@@ -247,17 +292,20 @@ public class BankImportService {
                 jdbc.update("""
                         INSERT INTO audit_logs (society_id, actor_user_id, action, entity_type, entity_id, details, request_id, ip_address)
                         VALUES (?, ?, 'bank_statement.imported', 'bank_statement_import', ?,
-                                JSON_OBJECT('source_type', ?, 'imported', ?, 'duplicates_skipped', ?, 'rows_skipped', ?, 'rows_failed', ?,
+                                JSON_OBJECT('source_type', ?, 'document_type', ?, 'circular_proof_warning', ?, 'imported', ?, 'duplicates_skipped', ?, 'rows_skipped', ?, 'rows_failed', ?,
                                             'awaiting_confirmation', ?),
                                 ?, ?)
-                        """, societyId, actorId, persisted.importId(), sourceType, persisted.imported(),
-                        persisted.duplicates(), parsed.rowsSkipped(), parsed.rowsFailed(), persisted.imported() > 0, requestId, ip);
+                        """, societyId, actorId, persisted.importId(), sourceType, documentType, circularProofWarning,
+                        persisted.imported(), persisted.duplicates(), parsed.rowsSkipped(), parsed.rowsFailed(),
+                        persisted.imported() > 0, requestId, ip);
                 return null;
             });
 
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("import_id", persisted.importId());
             result.put("source_type", sourceType);
+            result.put("document_type", documentType);
+            result.put("circular_proof_warning", circularProofWarning);
             result.put("parser_mode", parsed.parserMode());
             result.put("gemini_model", parsed.geminiModel());
             result.put("original_filename", originalName);
@@ -270,6 +318,10 @@ public class BankImportService {
             result.put("awaiting_confirmation", persisted.imported() > 0);
             result.put("unreadable_pdf", false);
             result.put("ai_unavailable", parsed.aiUnavailable());
+            result.put("gemini_called", parsed.geminiCalled());
+            result.put("gemini_status", parsed.geminiStatus());
+            result.put("gemini_error_category", parsed.geminiErrorCategory());
+            result.put("gemini_extracted_rows", parsed.geminiExtractedRows());
             result.put("manual_review_required", !allWarnings.isEmpty() || persisted.imported() == 0);
             result.put("import_status", importStatus);
             result.put("warnings", allWarnings);
@@ -296,10 +348,17 @@ public class BankImportService {
 
     public Map<String, Object> confirmImport(long actorId, long societyId, long importId,
                                              String requestId, String ip) {
+        return confirmImport(actorId, societyId, importId, false, false, requestId, ip);
+    }
+
+    public Map<String, Object> confirmImport(long actorId, long societyId, long importId,
+                                             boolean acknowledgeReceiptCredit,
+                                             boolean acknowledgeCircularProof,
+                                             String requestId, String ip) {
         requireAdminOrTreasurer(actorId, societyId);
         inTransaction(() -> {
             List<Map<String, Object>> rows = jdbc.queryForList("""
-                    SELECT id, import_status, confirmed_at
+                    SELECT id, import_status, confirmed_at, document_type, circular_proof_warning
                     FROM bank_statement_imports
                     WHERE id = ? AND society_id = ?
                     FOR UPDATE
@@ -307,6 +366,38 @@ public class BankImportService {
             if (rows.isEmpty()) {
                 throw new AuthException(HttpStatus.NOT_FOUND, "IMPORT_NOT_FOUND", "Bank statement import not found");
             }
+            Map<String, Object> imp = rows.getFirst();
+            String docType = String.valueOf(imp.getOrDefault("document_type", "bank_statement"));
+            boolean isCircular = Boolean.TRUE.equals(imp.get("circular_proof_warning"));
+
+            Integer incompleteCount = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM bank_transactions
+                    WHERE society_id = ? AND import_id = ?
+                      AND (normalized_utr IS NULL OR amount IS NULL OR amount <= 0 OR transaction_date IS NULL)
+                    """, Integer.class, societyId, importId);
+            if (incompleteCount != null && incompleteCount > 0) {
+                throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "INCOMPLETE_ROWS",
+                        "Complete or remove staged rows with missing UTR, amount, or transaction date before confirming");
+            }
+
+            Integer debitCount = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM bank_transactions
+                    WHERE society_id = ? AND import_id = ? AND direction = 'debit'
+                    """, Integer.class, societyId, importId);
+            if (debitCount != null && debitCount > 0) {
+                throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "DEBIT_ROW_PRESENT",
+                        "Remove debit rows before confirming incoming credit transactions");
+            }
+
+            if ("transaction_receipt".equals(docType) && !acknowledgeReceiptCredit) {
+                throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "RECEIPT_CONFIRMATION_REQUIRED",
+                        "Explicitly confirm that this transaction receipt represents a credit received by the society");
+            }
+            if (isCircular && !acknowledgeCircularProof) {
+                throw new AuthException(HttpStatus.UNPROCESSABLE_ENTITY, "CIRCULAR_EVIDENCE_CONFIRMATION_REQUIRED",
+                        "This file matches a resident's uploaded proof. Independently verify against your bank account/statement before confirming");
+            }
+
             jdbc.update("""
                     UPDATE bank_statement_imports
                     SET confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP(6)),
@@ -315,7 +406,10 @@ public class BankImportService {
                     """, actorId, importId, societyId);
             jdbc.update("""
                     UPDATE bank_transactions
-                    SET is_confirmed = TRUE
+                    SET is_confirmed = TRUE,
+                        direction = 'credit',
+                        extraction_status = 'extracted',
+                        missing_fields_json = CAST('[]' AS JSON)
                     WHERE society_id = ? AND import_id = ?
                     """, societyId, importId);
             return null;
@@ -375,12 +469,16 @@ public class BankImportService {
         java.time.LocalDate nextDate = transactionDate != null
                 ? transactionDate
                 : ReconciliationService.toLocalDate(existing.get("transaction_date"));
+        if (nextDate == null) {
+            throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_DATE", "Transaction date is required");
+        }
         String nextPayer = payerName != null ? (payerName.isBlank() ? null : payerName.trim()) : (String) existing.get("payer_name");
 
         try {
             jdbc.update("""
                     UPDATE bank_transactions
-                    SET raw_utr = ?, normalized_utr = ?, amount = ?, transaction_date = ?, payer_name = ?
+                    SET raw_utr = ?, normalized_utr = ?, amount = ?, transaction_date = ?, payer_name = ?,
+                        direction = 'credit', extraction_status = 'extracted', missing_fields_json = CAST('[]' AS JSON)
                     WHERE id = ? AND society_id = ?
                     """, nextRawUtr, nextNormUtr, nextAmt, Date.valueOf(nextDate), nextPayer, txId, societyId);
         } catch (DuplicateKeyException dup) {
@@ -484,7 +582,8 @@ public class BankImportService {
         int offset = (safePage - 1) * safeSize;
 
         List<Map<String, Object>> items = jdbc.queryForList("""
-                SELECT id, society_id, uploaded_by, source_type, parser_mode, gemini_model, original_filename,
+                SELECT id, society_id, uploaded_by, source_type, document_type, circular_proof_warning,
+                       parser_mode, gemini_model, original_filename,
                        total_rows_parsed, transactions_imported, duplicates_skipped, rows_skipped, rows_failed,
                        parse_warnings, import_status, confirmed_at, confirmed_by, created_at
                 FROM bank_statement_imports
@@ -518,6 +617,8 @@ public class BankImportService {
                        bt.source_line_number, bt.source_page_number, bt.parse_source,
                        bt.gemini_model, bt.extraction_confidence, bt.normalized_utr, bt.raw_utr,
                        bt.amount, bt.currency, bt.transaction_date, bt.payer_name, bt.raw_narration, bt.raw_row_text,
+                       bt.record_type, bt.direction, bt.payment_app, bt.extraction_status, bt.missing_fields_json,
+                       bt.circular_proof_match,
                        bt.is_consumed, bt.is_confirmed, bt.consumed_by_ledger_id, bt.consumed_at, bt.created_at
                 FROM bank_transactions bt
                 LEFT JOIN bank_statement_imports bsi ON bsi.id = bt.import_id AND bsi.society_id = bt.society_id

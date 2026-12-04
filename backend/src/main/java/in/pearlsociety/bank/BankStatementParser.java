@@ -45,12 +45,16 @@ public class BankStatementParser {
             DateTimeFormatter.ofPattern("dd/MM/yyyy"),
             DateTimeFormatter.ofPattern("dd-MM-yyyy"),
             new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd MMM yyyy").toFormatter(Locale.ENGLISH),
-            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd-MMM-yyyy").toFormatter(Locale.ENGLISH)
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd-MMM-yyyy").toFormatter(Locale.ENGLISH),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd MMM, yyyy").toFormatter(Locale.ENGLISH),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("MMM dd, yyyy").toFormatter(Locale.ENGLISH)
     );
 
-    private static final Pattern PDF_DATE_PATTERN = Pattern.compile("\\b(\\d{4}-\\d{2}-\\d{2}|\\d{2}[/-]\\d{2}[/-]\\d{4}|\\d{2}[\\s-][A-Za-z]{3}[\\s-]\\d{4})\\b");
-    private static final Pattern PDF_UTR_PATTERN = Pattern.compile("\\b(TXN[0-9A-Z]{6,24}|[0-9]{12,18}|(?:UPI|NEFT|RTGS|IMPS)[A-Z0-9]{6,22})\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PDF_DATE_PATTERN = Pattern.compile("\\b(\\d{4}-\\d{2}-\\d{2}|\\d{2}[/-]\\d{2}[/-]\\d{4}|\\d{2}[\\s-][A-Za-z]{3}[\\s-]\\d{4}|\\d{1,2}\\s+[A-Za-z]{3},?\\s+\\d{4}|[A-Za-z]{3}\\s+\\d{1,2},\\s+\\d{4})\\b");
+    private static final Pattern PDF_UTR_PATTERN = Pattern.compile("\\b(TXN[0-9A-Z]{6,24}|[0-9]{12,18}|(?:UPI|NEFT|RTGS|IMPS|T)[A-Z0-9]{6,24})\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RECEIPT_LABELED_UTR_PATTERN = Pattern.compile("(?i)(?:UTR|UPI\\s*Ref(?:erence)?(?:\\s*No\\.?)?|Transaction\\s*ID|Txn\\s*ID|Ref(?:erence)?\\s*No\\.?)\\s*[:#-]?\\s*([A-Z0-9-]{6,32})");
     private static final Pattern PDF_AMOUNT_PATTERN = Pattern.compile("(?:₹|Rs\\.?|INR)?\\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})|[0-9]+\\.[0-9]{2})\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RECEIPT_AMOUNT_PATTERN = Pattern.compile("(?:₹|Rs\\.?|INR)\\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)\\b", Pattern.CASE_INSENSITIVE);
 
     public static final int MAX_PDF_PAGES = 25;
 
@@ -81,12 +85,36 @@ public class BankStatementParser {
             LocalDate transactionDate,
             String payerName,
             String rawNarration,
+            String paymentApp,
+            String direction,
+            String recordType,
+            String extractionStatus,
+            List<String> missingFields,
             int sourceLineNumber,
             Integer sourcePageNumber,
             String parseSource,
             String rawRowText,
             String geminiModel,
             BigDecimal extractionConfidence) {
+        public ParsedBankRow(
+                String rawUtr,
+                String normalizedUtr,
+                BigDecimal amount,
+                String currency,
+                LocalDate transactionDate,
+                String payerName,
+                String rawNarration,
+                int sourceLineNumber,
+                Integer sourcePageNumber,
+                String parseSource,
+                String rawRowText,
+                String geminiModel,
+                BigDecimal extractionConfidence) {
+            this(rawUtr, normalizedUtr, amount, currency, transactionDate, payerName, rawNarration,
+                    null, "credit", "statement_row", "extracted", List.of(),
+                    sourceLineNumber, sourcePageNumber, parseSource, rawRowText, geminiModel, extractionConfidence);
+        }
+
         public ParsedBankRow(
                 String rawUtr,
                 String normalizedUtr,
@@ -128,14 +156,28 @@ public class BankStatementParser {
             int rowsFailed,
             boolean unreadablePdf,
             boolean aiUnavailable,
+            boolean geminiCalled,
+            String geminiStatus,
+            String geminiErrorCategory,
+            int geminiExtractedRows,
+            String documentType,
             String parserMode,
             String geminiModel) {
+        public ParsedStatement(List<ParsedBankRow> rows, List<String> warnings, int totalRowsParsed, int rowsSkipped, int rowsFailed, boolean unreadablePdf, boolean aiUnavailable, String documentType, String parserMode, String geminiModel) {
+            this(rows, warnings, totalRowsParsed, rowsSkipped, rowsFailed, unreadablePdf, aiUnavailable,
+                    false, "not_needed", null, 0, documentType, parserMode, geminiModel);
+        }
+
+        public ParsedStatement(List<ParsedBankRow> rows, List<String> warnings, int totalRowsParsed, int rowsSkipped, int rowsFailed, boolean unreadablePdf, boolean aiUnavailable, String parserMode, String geminiModel) {
+            this(rows, warnings, totalRowsParsed, rowsSkipped, rowsFailed, unreadablePdf, aiUnavailable, "bank_statement", parserMode, geminiModel);
+        }
+
         public ParsedStatement(List<ParsedBankRow> rows, List<String> warnings, int totalRowsParsed, int rowsFailed, boolean unreadablePdf, String parserMode, String geminiModel) {
-            this(rows, warnings, totalRowsParsed, 0, rowsFailed, unreadablePdf, false, parserMode, geminiModel);
+            this(rows, warnings, totalRowsParsed, 0, rowsFailed, unreadablePdf, false, "bank_statement", parserMode, geminiModel);
         }
 
         public ParsedStatement(List<ParsedBankRow> rows, List<String> warnings, int totalRowsParsed, int rowsFailed, boolean unreadablePdf) {
-            this(rows, warnings, totalRowsParsed, 0, rowsFailed, unreadablePdf, false, "deterministic_csv", null);
+            this(rows, warnings, totalRowsParsed, 0, rowsFailed, unreadablePdf, false, "bank_statement", "deterministic_csv", null);
         }
     }
 
@@ -306,6 +348,8 @@ public class BankStatementParser {
         int failed = 0;
         boolean hasExtractableText = false;
         int pageCount = 1;
+        boolean sawMultiUtrLine = false;
+        StringBuilder fullPdfText = new StringBuilder();
 
         try (PDDocument doc = Loader.loadPDF(bytes)) {
             PDFTextStripper stripper = new PDFTextStripper();
@@ -323,6 +367,7 @@ public class BankStatementParser {
                 if (text == null || text.replaceAll("\\s+", "").isEmpty()) {
                     continue;
                 }
+                fullPdfText.append(text).append('\n');
                 if (text.replaceAll("\\s+", "").length() >= 20) {
                     hasExtractableText = true;
                 }
@@ -366,6 +411,7 @@ public class BankStatementParser {
                                 normalizedUtr = candidateNorm;
                             } else if (!normalizedUtr.equals(candidateNorm)) {
                                 multipleDistinctUtrs = true;
+                                sawMultiUtrLine = true;
                                 break;
                             }
                         }
@@ -443,7 +489,135 @@ public class BankStatementParser {
             }
         }
 
-        return new ParsedStatement(rows, warnings, totalRows, skipped, failed, false, false, parserMode, geminiModel);
+        // If a text-based PDF produced no table rows and had no multi-UTR conflict lines
+        // (e.g. a single-transaction PhonePe/UPI receipt PDF), try multimodal vision extraction
+        // if configured, or deterministic single-receipt parsing.
+        if (rows.isEmpty() && !sawMultiUtrLine) {
+            if (visionExtractor != null && visionExtractor.isConfigured()) {
+                VisionOutcome outcome = visionExtractor.extractStatement(bytes, "application/pdf");
+                if (!outcome.acceptedCredits().isEmpty()) {
+                    return toVisionParsedStatement(outcome, "gemini_vision_pdf");
+                }
+            }
+            ParsedStatement receiptFallback = tryParseSingleTransactionReceiptText(fullPdfText.toString(), warnings);
+            if (receiptFallback != null) {
+                return receiptFallback;
+            }
+        }
+
+        return new ParsedStatement(rows, warnings, totalRows, skipped, failed, false, false, "bank_statement", parserMode, geminiModel);
+    }
+
+    private ParsedStatement tryParseSingleTransactionReceiptText(String fullText, List<String> priorWarnings) {
+        if (fullText == null || fullText.isBlank()) return null;
+        String lower = fullText.toLowerCase(Locale.ROOT);
+        boolean looksLikeReceipt = lower.contains("utr") || lower.contains("transaction id")
+                || lower.contains("upi") || lower.contains("phonepe") || lower.contains("gpay")
+                || lower.contains("google pay") || lower.contains("paytm") || lower.contains("paid to")
+                || lower.contains("received from") || lower.contains("transaction successful")
+                || lower.contains("₹") || lower.contains("rs.");
+        if (!looksLikeReceipt) {
+            return null;
+        }
+
+        String rawUtr = null;
+        String normalizedUtr = null;
+        Matcher labeledUtr = RECEIPT_LABELED_UTR_PATTERN.matcher(fullText);
+        while (labeledUtr.find()) {
+            String candidate = labeledUtr.group(1);
+            String norm = UtrNormalizer.normalize(candidate);
+            if (UtrNormalizer.isValidLength(norm)) {
+                rawUtr = candidate;
+                normalizedUtr = norm;
+                break;
+            }
+        }
+        if (normalizedUtr == null) {
+            Matcher fallbackUtr = PDF_UTR_PATTERN.matcher(fullText);
+            if (fallbackUtr.find()) {
+                String candidate = fallbackUtr.group(1);
+                String norm = UtrNormalizer.normalize(candidate);
+                if (UtrNormalizer.isValidLength(norm)) {
+                    rawUtr = candidate;
+                    normalizedUtr = norm;
+                }
+            }
+        }
+
+        BigDecimal amount = null;
+        Matcher amtMatcher = RECEIPT_AMOUNT_PATTERN.matcher(fullText);
+        if (amtMatcher.find()) {
+            amount = parsePositiveAmountOrNull(amtMatcher.group(1));
+        }
+
+        LocalDate txDate = null;
+        Matcher dateMatcher = PDF_DATE_PATTERN.matcher(fullText);
+        if (dateMatcher.find()) {
+            txDate = parseDate(dateMatcher.group(1));
+        }
+
+        String paymentApp = detectPaymentApp(lower);
+        String direction = (lower.contains("credited to") || lower.contains("received from"))
+                ? "credit"
+                : (lower.contains("debited from") ? "debit" : "unknown");
+
+        if (normalizedUtr == null && amount == null && txDate == null) {
+            return null;
+        }
+
+        List<String> missing = new ArrayList<>();
+        if (normalizedUtr == null) missing.add("utr");
+        if (amount == null) missing.add("amount");
+        if (txDate == null) missing.add("transaction_date");
+        if (!"credit".equals(direction)) missing.add("direction");
+
+        String extractionStatus = missing.isEmpty() ? "extracted" : "needs_review";
+        List<String> warnings = new ArrayList<>(priorWarnings);
+        warnings.add("Detected single-transaction receipt"
+                + (paymentApp != null ? " (" + paymentApp + ")" : "")
+                + "; staged for admin review and explicit credit confirmation.");
+
+        ParsedBankRow candidate = new ParsedBankRow(
+                rawUtr,
+                normalizedUtr,
+                amount,
+                "INR",
+                txDate,
+                null,
+                truncate(fullText.replaceAll("\\s+", " ").trim(), 500),
+                paymentApp,
+                direction,
+                "transaction_receipt",
+                extractionStatus,
+                missing,
+                1,
+                1,
+                "deterministic_receipt",
+                truncate(fullText.replaceAll("\\s+", " ").trim(), 500),
+                null,
+                missing.isEmpty() ? new BigDecimal("0.950") : new BigDecimal("0.600"));
+
+        return new ParsedStatement(
+                List.of(candidate),
+                warnings,
+                1,
+                0,
+                0,
+                false,
+                false,
+                "transaction_receipt",
+                "deterministic_receipt_pdf",
+                null);
+    }
+
+    private static String detectPaymentApp(String lowerText) {
+        if (lowerText.contains("phonepe")) return "PhonePe";
+        if (lowerText.contains("google pay") || lowerText.contains("gpay")) return "Google Pay";
+        if (lowerText.contains("paytm")) return "Paytm";
+        if (lowerText.contains("bhim")) return "BHIM";
+        if (lowerText.contains("amazon pay")) return "Amazon Pay";
+        if (lowerText.contains("upi")) return "UPI";
+        return null;
     }
 
     private ParsedStatement toVisionParsedStatement(VisionOutcome outcome, String parserMode) {
@@ -457,6 +631,11 @@ public class BankStatementParser {
                     vr.transactionDate(),
                     vr.payerName(),
                     vr.narration(),
+                    vr.paymentApp(),
+                    vr.direction(),
+                    vr.recordType(),
+                    vr.extractionStatus(),
+                    vr.missingFields(),
                     vr.rowNumber(),
                     vr.pageNumber(),
                     "gemini_vision",
@@ -473,6 +652,11 @@ public class BankStatementParser {
                 outcome.rowsFailed(),
                 unreadable,
                 outcome.aiUnavailable(),
+                outcome.invoked(),
+                outcome.geminiStatus(),
+                outcome.geminiErrorCategory(),
+                rows.size(),
+                outcome.documentType(),
                 parserMode,
                 outcome.modelUsed());
     }

@@ -381,6 +381,9 @@ public class ReconciliationService {
                 WHERE bt.society_id = ?
                   AND bt.is_confirmed = TRUE
                   AND bt.is_consumed = FALSE
+                  AND bt.normalized_utr IS NOT NULL
+                  AND bt.amount IS NOT NULL
+                  AND bt.transaction_date IS NOT NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM admin_approval_requests ar
                       WHERE ar.society_id = bt.society_id

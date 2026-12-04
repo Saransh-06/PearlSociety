@@ -305,7 +305,10 @@ class EndToEndMySqlIntegrationTest {
                 new MockMultipartFile("file", "stmt.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8)), "r8", "127.0.0.1");
         long importId = ((Number) importRes.get("import_id")).longValue();
         assertEquals(3, importRes.get("transactions_imported"));
-        assertEquals(2, importRes.get("newly_matched_submissions"));
+        assertEquals(0, importRes.get("newly_matched_submissions"));
+
+        Map<String, Object> confirmRes = bankImportService.confirmImport(adminId, societyA, importId, "r8c", "127.0.0.1");
+        assertEquals(2, confirmRes.get("newly_matched_submissions"));
 
         // Verify still no ledger/invoice mutation after match!
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE society_id = ?", Integer.class, societyA));

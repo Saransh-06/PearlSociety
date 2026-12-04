@@ -189,4 +189,69 @@ class BankImportAndMatchingWorkflowTest {
         verify(txManager).rollback(tx1);
         verify(storage).deleteQuietly(argThat(k -> k.startsWith("bank-statements/10/")));
     }
+
+    @Test
+    void importStatement_matchingResidentProofHash_flagsCircularProofWarning() {
+        when(jdbc.queryForObject(contains("sm.role IN ('admin', 'treasurer')"), eq(Integer.class), eq(1L), eq(10L)))
+                .thenReturn(1);
+        when(jdbc.queryForObject(contains("FROM bank_statement_imports WHERE society_id = ? AND content_hash = ?"),
+                eq(Integer.class), eq(10L), anyString()))
+                .thenReturn(0);
+        when(jdbc.queryForList(contains("FROM payment_submissions"), eq(10L), anyString()))
+                .thenReturn(List.of(Map.of("id", 77L)));
+        when(jdbc.update(any(PreparedStatementCreator.class), any(KeyHolder.class)))
+                .thenAnswer(inv -> {
+                    GeneratedKeyHolder kh = inv.getArgument(1);
+                    kh.getKeyList().add(Map.of("GENERATED_KEY", 91L));
+                    return 1;
+                });
+        when(jdbc.queryForObject(contains("FROM bank_transactions WHERE society_id = ? AND normalized_utr = ?"),
+                eq(Integer.class), eq(10L), eq("TXN12345678")))
+                .thenReturn(0);
+
+        MockMultipartFile csv = new MockMultipartFile(
+                "file", "stmt.csv", "text/csv", "Date,UTR,Credit\n2026-11-20,TXN12345678,3000.00\n".getBytes(StandardCharsets.UTF_8));
+
+        Map<String, Object> result = service.importStatement(1L, 10L, csv, "req-circ", "127.0.0.1");
+        assertEquals(true, result.get("circular_proof_warning"));
+        @SuppressWarnings("unchecked")
+        List<String> warnings = (List<String>) result.get("warnings");
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("Circular evidence warning")));
+    }
+
+    @Test
+    void confirmImport_blocksIncompleteOrUnacknowledgedReceiptAndCircularProof() {
+        when(jdbc.queryForObject(contains("sm.role IN ('admin', 'treasurer')"), eq(Integer.class), eq(1L), eq(10L)))
+                .thenReturn(1);
+        when(jdbc.queryForList(contains("FROM bank_statement_imports"), eq(91L), eq(10L)))
+                .thenReturn(List.of(Map.of(
+                        "id", 91L,
+                        "import_status", "completed_with_warnings",
+                        "document_type", "transaction_receipt",
+                        "circular_proof_warning", true)));
+
+        when(jdbc.queryForObject(contains("normalized_utr IS NULL"), eq(Integer.class), eq(10L), eq(91L)))
+                .thenReturn(1);
+        AuthException incomplete = assertThrows(AuthException.class,
+                () -> service.confirmImport(1L, 10L, 91L, false, false, "req-c1", "127.0.0.1"));
+        assertEquals("INCOMPLETE_ROWS", incomplete.code());
+
+        when(jdbc.queryForObject(contains("normalized_utr IS NULL"), eq(Integer.class), eq(10L), eq(91L)))
+                .thenReturn(0);
+        when(jdbc.queryForObject(contains("direction = 'debit'"), eq(Integer.class), eq(10L), eq(91L)))
+                .thenReturn(0);
+        AuthException receiptReq = assertThrows(AuthException.class,
+                () -> service.confirmImport(1L, 10L, 91L, false, false, "req-c2", "127.0.0.1"));
+        assertEquals("RECEIPT_CONFIRMATION_REQUIRED", receiptReq.code());
+
+        AuthException circReq = assertThrows(AuthException.class,
+                () -> service.confirmImport(1L, 10L, 91L, true, false, "req-c3", "127.0.0.1"));
+        assertEquals("CIRCULAR_EVIDENCE_CONFIRMATION_REQUIRED", circReq.code());
+
+        when(reconciliationService.reconcileSocietyAfterImport(10L, 91L))
+                .thenReturn(new ReconciliationBatchResult(1, 0, 0, List.of()));
+        Map<String, Object> ok = service.confirmImport(1L, 10L, 91L, true, true, "req-c4", "127.0.0.1");
+        assertEquals(true, ok.get("confirmed"));
+        assertEquals(1, ok.get("newly_matched_submissions"));
+    }
 }

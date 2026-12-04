@@ -195,6 +195,74 @@ class BankStatementFormatsAndVisionTest {
         assertEquals(2, parsed.rows().get(1).sourcePageNumber());
     }
 
+    @Test
+    void pdfParser_extractsSingleTransactionPhonePeStyleReceiptPdf() throws Exception {
+        byte[] receiptPdf;
+        try (PDDocument doc = new PDDocument()) {
+            PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(font, 11);
+                cs.setLeading(16f);
+                cs.newLineAtOffset(50, 720);
+                cs.showText("PhonePe Transaction Receipt");
+                cs.newLine();
+                cs.showText("Transaction Successful");
+                cs.newLine();
+                cs.showText("01 Dec 2026");
+                cs.newLine();
+                cs.showText("Paid to Pearl Society");
+                cs.newLine();
+                cs.showText("Rs. 27");
+                cs.newLine();
+                cs.showText("UTR: 406215735118");
+                cs.endText();
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            doc.save(out);
+            receiptPdf = out.toByteArray();
+        }
+
+        BankStatementParser parser = new BankStatementParser();
+        ParsedStatement parsed = parser.parse(receiptPdf, "pdf");
+        assertFalse(parsed.unreadablePdf());
+        assertEquals("transaction_receipt", parsed.documentType());
+        assertEquals(1, parsed.rows().size());
+        assertEquals("406215735118", parsed.rows().getFirst().normalizedUtr());
+        assertEquals(0, new BigDecimal("27").compareTo(parsed.rows().getFirst().amount()));
+        assertEquals("PhonePe", parsed.rows().getFirst().paymentApp());
+        assertEquals("transaction_receipt", parsed.rows().getFirst().recordType());
+        assertEquals("needs_review", parsed.rows().getFirst().extractionStatus());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void visionExtractor_receiptWithMissingDate_stagesNeedsReviewWithoutInventingDate() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> r200 = mock(HttpResponse.class);
+        when(r200.statusCode()).thenReturn(200);
+        when(r200.body()).thenReturn("""
+                {"candidates":[{"content":{"parts":[{"text":"{\\"document_type\\":\\"transaction_receipt\\",\\"rows\\":[{\\"row_number\\":1,\\"page_number\\":1,\\"transaction_date\\":null,\\"amount\\":27,\\"currency\\":\\"INR\\",\\"direction\\":\\"unknown\\",\\"utr\\":\\"406215735118\\",\\"narration\\":\\"Paid to Society\\",\\"payer_name\\":\\"Resident\\",\\"payment_app\\":\\"PhonePe\\",\\"confidence\\":0.90}]}"}]}}]}
+                """);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(r200);
+
+        ObjectMapper mapper = new ObjectMapper();
+        GeminiHttpSupport support = new GeminiHttpSupport(
+                mapper, client, "test-key", "gemini-3.5-flash-lite",
+                "https://generativelanguage.googleapis.com/v1beta", 5, 1, 60, 0L);
+        BankStatementVisionExtractor vision = new BankStatementVisionExtractor(mapper, support, true);
+
+        BankStatementVisionExtractor.VisionOutcome outcome = vision.extractStatement(
+                new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, "image/png");
+        assertEquals("transaction_receipt", outcome.documentType());
+        assertEquals(1, outcome.acceptedCredits().size());
+        assertNull(outcome.acceptedCredits().getFirst().transactionDate());
+        assertEquals("needs_review", outcome.acceptedCredits().getFirst().extractionStatus());
+        assertTrue(outcome.acceptedCredits().getFirst().missingFields().contains("transaction_date"));
+    }
+
     private static byte[] buildMinimalXlsx(String sharedStringsXml, String sheet1Xml) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {

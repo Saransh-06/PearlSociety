@@ -333,18 +333,25 @@ export default function PearlSocietyHome() {
     setBankImportFeedback(null);
     try {
       const res = await importBankStatement(activeMembership.society_id, bankFile);
+      const docLabel = res.document_type === 'transaction_receipt' ? 'Transaction Receipt' : 'Bank Statement';
+      const aiNote = res.gemini_called
+        ? ` [AI: ${res.gemini_model || 'gemini'} • ${res.gemini_status || 'unknown'}${res.gemini_error_category ? ` (${res.gemini_error_category})` : ''} • ${res.gemini_extracted_rows ?? 0} row(s)]`
+        : '';
+      const circularNote = res.circular_proof_warning
+        ? ' CIRCULAR EVIDENCE WARNING: This file matches a resident payment proof — verify independently against your bank account before confirming.'
+        : '';
       const warnSuffix = res.warnings && res.warnings.length > 0 ? ` Warning: ${res.warnings[0]}` : '';
       if (res.ai_unavailable) {
         setBankImportFeedback(
-          `AI extraction unavailable (${res.warnings?.[0] || 'try CSV/XLSX/text PDF or manual entry'}).`
+          `AI extraction unavailable${aiNote} (${res.warnings?.[0] || 'try CSV/XLSX/text PDF or manual entry'}).`
         );
       } else if (res.awaiting_confirmation) {
         setBankImportFeedback(
-          `Extracted ${res.total_rows_parsed} row(s): ${res.transactions_imported} credit(s) staged for review, ${res.duplicates_skipped} duplicate(s), ${res.rows_skipped ?? 0} skipped, ${res.rows_failed} failed. Review rows below and click "Confirm Import & Match".${warnSuffix}`
+          `${docLabel} processed (${res.total_rows_parsed} parsed): ${res.transactions_imported} candidate row(s) staged as Needs Admin Review, ${res.duplicates_skipped} duplicate(s), ${res.rows_skipped ?? 0} skipped, ${res.rows_failed} failed.${aiNote}${circularNote} Review rows below and click "Confirm Import & Match".${warnSuffix}`
         );
       } else {
         setBankImportFeedback(
-          `Processed statement: ${res.transactions_imported} credit(s) imported, ${res.duplicates_skipped} duplicate(s), ${res.rows_skipped ?? 0} skipped, ${res.rows_failed} failed.${warnSuffix}`
+          `${docLabel} processed: 0 new candidates (${res.duplicates_skipped} duplicate(s), ${res.rows_skipped ?? 0} skipped, ${res.rows_failed} failed).${aiNote}${warnSuffix}`
         );
       }
       setBankFile(null);
@@ -1150,9 +1157,9 @@ export default function PearlSocietyHome() {
             {adminTab === 'bank_feed' && (
               <div className="space-y-6">
                 <form onSubmit={handleBankImport} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
-                  <h3 className="text-base font-bold text-slate-900">Import Bank Statement (CSV, XLSX, PDF, or Screenshot)</h3>
+                  <h3 className="text-base font-bold text-slate-900">Import Bank Statement or Transaction Record</h3>
                   <p className="text-xs text-slate-500">
-                    Supports CSV, Excel (.xlsx), text or scanned PDFs (up to 25 pages), and statement screenshots (PNG/JPEG/WEBP) up to 10 MB. Only incoming credits are staged for review; debits are skipped.
+                    Supports CSV, Excel (.xlsx), text or scanned PDFs (up to 25 pages), bank screenshots, and single-transaction UPI receipts (PNG/JPEG/WEBP/PDF) up to 10 MB. New rows are staged as Needs Admin Review before matching.
                   </p>
                   <input
                     type="file"
@@ -1194,7 +1201,21 @@ export default function PearlSocietyHome() {
                         <tbody className="divide-y divide-slate-100">
                           {bankImports.map((imp) => (
                             <tr key={imp.id}>
-                              <td className="py-2.5 font-semibold">{imp.original_filename}</td>
+                              <td className="py-2.5 font-semibold">
+                                <div>{imp.original_filename}</div>
+                                <div className="flex flex-wrap gap-1 mt-0.5">
+                                  {imp.document_type === 'transaction_receipt' && (
+                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                      Transaction Receipt
+                                    </span>
+                                  )}
+                                  {imp.circular_proof_warning && (
+                                    <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800">
+                                      Matches Resident Proof — Verify Independently
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
                               <td className="py-2.5 uppercase">{imp.source_type}</td>
                               <td className="py-2.5">{imp.transactions_imported}</td>
                               <td className="py-2.5">{imp.duplicates_skipped}</td>
@@ -1211,8 +1232,19 @@ export default function PearlSocietyHome() {
                                     type="button"
                                     onClick={async () => {
                                       setBankImportFeedback(null);
+                                      const isReceipt = imp.document_type === 'transaction_receipt';
+                                      const isCircular = Boolean(imp.circular_proof_warning);
+                                      if (isReceipt || isCircular) {
+                                        const msg = isCircular
+                                          ? 'WARNING: This exact file was uploaded as a resident payment proof. Confirm ONLY if you have independently verified this credit in your society bank account.'
+                                          : 'Confirm that this standalone transaction receipt represents an actual credit received by the society?';
+                                        if (!window.confirm(msg)) return;
+                                      }
                                       try {
-                                        const res = await confirmBankImport(societyId, imp.id);
+                                        const res = await confirmBankImport(societyId, imp.id, {
+                                          acknowledge_receipt_credit: isReceipt,
+                                          acknowledge_circular_proof: isCircular,
+                                        });
                                         setBankImportFeedback(
                                           `Confirmed import #${imp.id}; ${res.newly_matched_submissions} submission(s) matched.`
                                         );
@@ -1254,10 +1286,13 @@ export default function PearlSocietyHome() {
                       <tbody className="divide-y divide-slate-100">
                         {bankTransactions.map((bt) => (
                           <tr key={bt.id}>
-                            <td className="py-2.5">{bt.transaction_date}</td>
-                            <td className="py-2.5 font-mono font-bold">{bt.normalized_utr}</td>
-                            <td className="py-2.5 font-bold">₹{Number(bt.amount).toLocaleString('en-IN')}</td>
-                            <td className="py-2.5 text-slate-500 max-w-xs truncate">{bt.payer_name || bt.raw_narration || '—'}</td>
+                            <td className="py-2.5">{formatOptionalText(bt.transaction_date, 'Missing Date')}</td>
+                            <td className="py-2.5 font-mono font-bold">{formatOptionalText(bt.normalized_utr, 'Missing UTR')}</td>
+                            <td className="py-2.5 font-bold">{formatInrAmount(bt.amount, 'Missing Amount')}</td>
+                            <td className="py-2.5 text-slate-500 max-w-xs truncate">
+                              {bt.payer_name || bt.raw_narration || '—'}
+                              {bt.payment_app ? ` (${bt.payment_app})` : ''}
+                            </td>
                             <td className="py-2.5 space-x-1">
                               {bt.is_consumed ? (
                                 <span className="inline-flex items-center space-x-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
@@ -1266,10 +1301,16 @@ export default function PearlSocietyHome() {
                                 </span>
                               ) : bt.is_confirmed === false ? (
                                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                                  Needs Confirmation
+                                  Needs Admin Review
                                 </span>
                               ) : (
                                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">Confirmed • Unconsumed</span>
+                              )}
+                              {bt.record_type === 'transaction_receipt' && (
+                                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">Receipt</span>
+                              )}
+                              {bt.circular_proof_match && (
+                                <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800">Circular Proof</span>
                               )}
                             </td>
                             <td className="py-2.5 space-x-1.5">
@@ -1279,9 +1320,9 @@ export default function PearlSocietyHome() {
                                     type="button"
                                     onClick={() => {
                                       setEditingBankTx(bt);
-                                      setEditTxUtr(bt.raw_utr || bt.normalized_utr);
-                                      setEditTxAmount(String(bt.amount));
-                                      setEditTxDate(bt.transaction_date);
+                                      setEditTxUtr(bt.raw_utr || bt.normalized_utr || '');
+                                      setEditTxAmount(bt.amount != null ? String(bt.amount) : '');
+                                      setEditTxDate(bt.transaction_date || '');
                                       setEditTxPayer(bt.payer_name || '');
                                     }}
                                     className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
