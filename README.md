@@ -12,10 +12,10 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Framework-Next.js%2014%20(App%20Router)-black?style=for-the-badge&logo=next.js" alt="Next.js"/>
   <img src="https://img.shields.io/badge/Language-TypeScript-blue?style=for-the-badge&logo=typescript" alt="TypeScript"/>
-  <img src="https://img.shields.io/badge/Database-Supabase%20PostgreSQL-3ECF8E?style=for-the-badge&logo=supabase" alt="Supabase"/>
+  <img src="https://img.shields.io/badge/Backend-Spring%20Boot%203.3%20(Java%2021)-6DB33F?style=for-the-badge&logo=spring" alt="Spring Boot"/>
+  <img src="https://img.shields.io/badge/Database-MySQL%208.0%20%2B%20Flyway-4479A1?style=for-the-badge&logo=mysql" alt="MySQL"/>
   <img src="https://img.shields.io/badge/AI%20Vision-Google%20Gemini%201.5-4285F4?style=for-the-badge&logo=google" alt="Gemini Vision"/>
   <img src="https://img.shields.io/badge/Styling-Tailwind%20CSS-38B2AC?style=for-the-badge&logo=tailwind-css" alt="Tailwind"/>
-  <img src="https://img.shields.io/badge/Tests-19%20Passing-brightgreen?style=for-the-badge&logo=vitest" alt="Vitest"/>
 </p>
 
 ---
@@ -232,27 +232,28 @@ erDiagram
 │   ├── validation/
 │   │   └── payment-validator.ts                # Field validation rules & boundaries
 │   ├── payments/
-│   │   ├── duplicate-detector.ts               # SHA-256 hash & UTR duplicate engine
-│   │   ├── reconciliation-engine.ts            # 7-case bank reconciliation engine
-│   │   └── ledger-service.ts                   # Atomic ledger posting & partial payments
-│   ├── db/
-│   │   └── index.ts                            # Supabase client & in-memory fallback
 │   ├── types/
 │   │   └── index.ts                            # TypeScript data models
-│   └── api-client.ts                           # Typed frontend API client functions
+│   └── api-client.ts                           # Typed Java REST API client (/api/v1/*)
+├── backend/
+│   ├── pom.xml                                 # Java 21 + Spring Boot 3.3.6 + Flyway + PDFBox + GCS
+│   ├── src/main/java/in/pearlsociety/          # REST controllers, auth/OTP, invoices, bank import, reconciliation, ledger
+│   ├── src/main/resources/db/migration/        # Flyway V000-V016 MySQL/TiDB migrations
+│   └── src/test/java/in/pearlsociety/          # JUnit 5, @WebMvcTest, and MySQL E2E tests
 ├── public/
 │   └── assets/
 │       ├── pearl-society-logo.svg              # Official Pearl Society horizontal logo
 │       └── pearl-society-icon.svg              # Pearl Society icon / favicon
-├── supabase/
-│   ├── schema.sql                              # PostgreSQL schema, RLS, indexes & atomic RPC
-│   └── seed.sql                                # Seed data for demo society & bank feed
 ├── docs/
-│   └── FRONTEND_BACKEND_MAPPING.md             # Complete feature-to-route mapping table
+│   ├── REPOSITORY_STRUCTURE.md                 # Repository layout guide
+│   ├── FRONTEND_BACKEND_MAPPING.md             # Frontend-to-Java API mapping table
+│   ├── API_CONTRACT.md                         # /api/v1/* REST contract
+│   ├── DATABASE_DESIGN.md                      # MySQL schema & constraints
+│   ├── PAYMENT_RULES.md                        # Reconciliation & approval rules
+│   └── SETUP_AND_OPERATIONS.md                 # Local setup, SMTP, GCS, & Cloud Run operations
 ├── tests/
-│   ├── reconciliation.test.ts                  # Backend unit tests (14 tests)
-│   └── api-routes.test.ts                      # API route integration tests (5 tests)
-├── .env.example                                # Environment variable documentation
+│   └── api-client-phase5.test.ts               # Frontend API client unit tests
+├── .env.example                                # Environment variable template (placeholders only)
 └── README.md                                   # Master project documentation
 ```
 
@@ -276,19 +277,14 @@ npm install
 ```
 
 ### 3. Environment Configuration
-Create a `.env.local` file in the project root based on `.env.example`:
+Create a `.env` or `.env.local` file from `.env.example` (never commit real secrets):
 
 ```env
-# Supabase Project: Pearl Society (Project ID: bpqaxikzgeiltapdevud)
-NEXT_PUBLIC_SUPABASE_URL=https://bpqaxikzgeiltapdevud.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_G9vp3MdRKgySyYl-E9d5sg_uqKEr2sg
-SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key-here
-
-# Google Gemini Vision AI API Key
-GEMINI_API_KEY=your-gemini-api-key-here
+# Frontend API Base URL (points to Java Spring Boot backend)
+NEXT_PUBLIC_API_URL=http://localhost:8080/api/v1
 ```
 
-*(Note: If live cloud keys are omitted, the application runs on resilient offline mock engines pre-seeded with Pearl Society demo records).*
+*(See `docs/SETUP_AND_OPERATIONS.md` for full backend MySQL, Google SMTP, GCS, and Gemini configuration.)*
 
 ### 4. Run the Development Server
 ```bash
@@ -336,6 +332,7 @@ npm run build
 - ✅ **19 / 19 Tests Passing**: Verified with Vitest.
 - ✅ **Dual-Mode Dashboard**: Seamless switching between Resident Portal (Flat A-402) and Treasurer Administration View.
 - ✅ **Dual-Database Architecture**: Supports live Supabase cloud connection as well as an offline in-memory store for uninterrupted hackathon demonstrations.
+- ✅ **Production Java Backend & Portal Enhancements**: Spring Boot 3.3.6 (`V000`–`V016`), TiDB Cloud + Cloudflare R2 + Brevo OTP, `gemini-3.5-flash-lite` statement/receipt extraction, dark mode, and optional resident password login with mandatory OTP verification.
 
 ### Future Scope
 - **WhatsApp Bot Integration**: Webhook service allowing residents to upload screenshots directly in WhatsApp and receive an automated verified PDF receipt in reply.
